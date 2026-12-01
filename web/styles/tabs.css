@@ -1,0 +1,59 @@
+/* ---------- tabs ----------
+   两组平铺胶囊（provider tab / WorkBuddy 账号）共用一套分段样式。
+   选中态是一块实色滑块（--panel），没有毛玻璃、没有背景模糊；
+   可以用指针拖动滑块在段之间切换。 */
+.tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--chip-bg);
+  border-radius: 999px;
+  touch-action: none; /* 让触摸拖动滑块不被页面滚动抢走 */
+}
+
+/* 实色滑块：在 .tab 下面，跟着选中项平移。 */
+.tab-thumb {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: var(--tab-active-shadow);
+  z-index: 0; /* 滑块在文字下面；拖动从当前选中段起手 */
+  pointer-events: auto;
+  cursor: grab;
+  will-change: transform, width;
+  transition: transform var(--ds-dur) var(--ds-ease), width var(--ds-dur) var(--ds-ease);
+}
+.tab-thumb:active { cursor: grabbing; }
+
+.tab {
+  position: relative;
+  z-index: 1; /* 文字盖在滑块上 */
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  height: 30px; /* + 上下 3px padding = 36px，与刷新同高 */
+  padding: 0 16px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: color var(--ds-dur) var(--ds-ease);
+}
+.tab:hover { color: var(--text); }
+.tab:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+.tab[aria-selected="true"] {
+  color: var(--text);
+  font-weight: 600;
+  /* 滑块是实色，不需要再给文字加背景或阴影。 */
+  background: transparent;
+  box-shadow: none;
+}
+.tabpanel[hidden] { display: none; }

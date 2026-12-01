@@ -1,0 +1,20 @@
+/* ---------- WorkBuddy 账号切换 ----------
+   账号池卡片已移除，选账号改成一组平铺分段按钮，外观与上面的 provider tab
+   完全一致（复用 .tabs / .tab）：同样 36px 高、同样圆角胶囊、选中态用墨色。 */
+.tab-row {
+  display: flex; align-items: center; gap: 12px;
+  flex-wrap: wrap; margin-bottom: 16px;
+}
+.tab-row .tabs, .tab-row .btn { height: 36px; }
+/* .tabs 的 display:inline-flex 会盖掉 hidden 属性，这里显式恢复。 */
+.acct-tabs[hidden] { display: none; }
+
+/* 分段里的空状态：读取中 / 无账号。 */
+.acct-tabs .acct-empty {
+  display: inline-flex; align-items: center; height: 30px;
+  padding: 0 16px; color: var(--muted); font-size: 14px;
+}
+
+/* ---------- 刷新 button ---------- */
+#refresh { min-width: 102px; }
+.btn.busy { cursor: progress; color: var(--muted); }

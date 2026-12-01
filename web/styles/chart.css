@@ -1,0 +1,89 @@
+/* ---------- 按天 / 按小时 ---------- */
+/* Granularity is automatic (single day -> hourly), so there is no control to
+   style and no hint line reporting it. */
+.panel-tools {
+  display: flex; align-items: center; gap: 10px;
+  flex: none; min-height: 36px;
+}
+
+/* ---------- chart ---------- */
+.chart-wrap { position: relative; width: 100%; }
+.chart { width: 100%; height: 300px; display: block; overflow: visible; }
+.chart-empty {
+  position: absolute; left: 0; right: 0; top: 0; height: 200px;
+  display: grid; place-items: center;
+  color: var(--muted); font-size: 13px; pointer-events: none;
+  background: var(--panel);
+}
+.chart-empty[hidden] { display: none; }
+.gridline { stroke: var(--border); stroke-width: 1; }
+.axis-text { fill: var(--muted); font-size: 11px; }
+.bar-shape { cursor: default; }
+.bar-shape rect { transition: opacity .12s ease; }
+
+/* ---------- hover tooltip ----------
+   Positioned with transform (set from JS) so moving the cursor never triggers
+   layout; only opacity/transform animate, which keeps it flicker-free. */
+/* Chart tooltip. Geometry, radius and shadow are taken verbatim from the
+   usage page's ECharts tooltip (extraCssText):
+     padding: 12px 24px; min-width: 200px; border-radius: 24px;
+     background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-shadow-lv3)
+   A light card on a light page - not the dark "ink" tooltip used elsewhere. */
+.tip {
+  position: absolute; top: 0; left: 0; z-index: 20; pointer-events: none;
+  will-change: transform;
+  box-sizing: border-box;
+  min-width: 200px; max-width: 320px;
+  padding: 12px 24px;
+  background: var(--tip-bg);
+  color: var(--tip-text);
+  border: 1px solid transparent;
+  border-radius: 24px;
+  box-shadow: var(--tip-shadow);
+  font-size: 14px; line-height: 22px;
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+.tip[hidden] { display: none; }
+.tip.show { opacity: 1; }
+
+/* Title uses --dsw-font-base-strong-16 (500 16px/24px). */
+.tip-date {
+  color: var(--tip-text);
+  font-size: 16px; line-height: 24px; font-weight: 500;
+  margin-bottom: 4px;
+}
+/* Label left / value right, mirroring DeepSeek's tooltip rows. */
+.tip-meta {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 24px;
+  color: var(--tip-muted);
+  font-size: 14px; line-height: 22px;
+}
+.tip-meta b {
+  color: var(--tip-text);
+  font-size: 14px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.tip-rows {
+  display: flex; flex-direction: column; gap: 4px;
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.tip-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+/* 12px / radius 2px swatch, matching DeepSeek's series marker. */
+.tip-dot { width: 12px; height: 12px; border-radius: 2px; flex: none; }
+.tip-name {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+  color: var(--tip-dim);
+}
+.tip-val {
+  color: var(--tip-text); font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.tip-pct {
+  color: var(--tip-dim); font-variant-numeric: tabular-nums;
+  min-width: 46px; text-align: right;
+}
+.tip-none { color: var(--tip-muted); }

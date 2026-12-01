@@ -1,0 +1,190 @@
+/* 设计令牌：取自 DeepSeek 平台自己的样式表（--dsw-static-* / --dsw-alias-*），
+   所以配色是照抄而不是近似。品牌色是墨色不是蓝色——蓝色在这套设计里只用于数据。 */
+/* ============================================================
+   Design tokens lifted from DeepSeek's own platform stylesheet
+   (--dsw-static-* / --dsw-alias-*), so the panel matches their
+   palette exactly rather than an approximation of it.
+   ============================================================ */
+:root {
+  /* Follow the OS: a light palette here, a dark one in the media query below.
+     No runtime switch, no stored preference — the OS decides. */
+  color-scheme: light dark;
+
+  /* DeepSeek neutrals (bluish scale) */
+  --ds-n-00: #fff;
+  --ds-n-50: #f9fafb;
+  --ds-n-60: #f5f6f7;
+  --ds-n-600: #81858c;
+  --ds-n-700: #61666b;
+  --ds-n-1000: #0f1115;
+
+  /* DeepSeek brand blues */
+  --ds-b-450: #5686fe;
+  --ds-b-500: #3964fe;
+
+  --bg: var(--ds-n-50);
+  --panel: var(--ds-n-00);
+  --border: rgba(0, 0, 0, .1);
+  --text: var(--ds-n-1000);
+  --muted: var(--ds-n-600);
+  --accent: var(--ds-b-500);
+  --amber: #d97706;
+  --red: #dc2626;
+  --radius: 16px;
+  --shadow: none;
+
+  /* DeepSeek's platform brand is INK, not blue. Their stylesheet has two body
+     token blocks and the LATER one wins:
+       body{--dsw-alias-brand-primary:var(--dsw-static-deepseek-500)}   <- overridden
+       body{--dsw-alias-brand-primary:var(--dsw-static-neutral-bluish-1000)}
+     Their favicon.svg agrees (fill="#000"). Blue is reserved for data
+     (--dsw-alias-state-business-primary). */
+  --ds-brand-ink: #0f1115;   /* --dsw-static-neutral-bluish-1000 */
+  --ds-brand-ink-hover: #43454a;  /* --dsw-alias-button-primary-hover */
+  --ds-brand-fg: #fff;       /* --dsw-alias-label-primary-foreground */
+  --ds-success: #22c55e;     /* --dsw-alias-state-success-primary */
+  --ds-success-strong: #16a34a;  /* hover shade for the same green */
+
+  /* 签到 tooltip: DeepSeek's .ds-tooltip.ds-tooltip--popover variant.
+     Their stylesheet ships two tooltip variants and this is the rich-content
+     one - the check-in tip is a title plus four data rows plus a week strip,
+     which is exactly what --popover exists for:
+       .ds-tooltip                     -> --dsw-alias-tooltip-bg (bluish-850 #2c2c2e, DARK)
+       .ds-tooltip.ds-tooltip--popover -> --dsw-alias-bg-layer-2 (bluish-00 #fff) +
+                                          --dsw-alias-label-primary (bluish-1000 #0f1115)
+     Both are light-theme values; the dark chip is the DEFAULT variant, not a
+     dark-mode artefact. We take the popover pair so this matches the chart
+     tooltip instead of inverting against it. Geometry is unchanged - --popover
+     overrides only these two tokens. */
+  --ds-tip-bg: var(--ds-n-00);        /* --dsw-alias-bg-layer-2 */
+  --ds-tip-fg: var(--ds-n-1000);      /* --dsw-alias-label-primary */
+  --ds-tip-dim: var(--ds-n-700);      /* --dsw-alias-label-secondary */
+  /* Verbatim --dsl-tooltip-box-shadow (unchanged by the variant). */
+  --ds-tip-shadow: 0 6px 16px 0 rgba(0, 0, 0, .08), 0 3px 6px -4px rgba(0, 0, 0, .12),
+                   0 9px 28px 8px rgba(0, 0, 0, .05);
+
+  /* Chart tooltip, matching DeepSeek's usage-chart tooltip exactly:
+     bg = --dsw-alias-bg-layer-1, text = --dsw-alias-label-primary,
+     muted = --dsw-alias-label-secondary/tertiary. It is a LIGHT card. */
+  --tip-bg: var(--ds-n-00);
+  --tip-text: var(--ds-n-1000);
+  --tip-muted: var(--ds-n-700);
+  --tip-dim: var(--ds-n-600);
+  --tip-shadow: 0 0 1px 0 rgba(0, 0, 0, .2), 0 0 4px 0 rgba(0, 0, 0, .02),
+                0 12px 32px 0 rgba(0, 0, 0, .08);
+
+  /* Pill controls (--dsw-alias-bg-module-platform + interactive hover) */
+  --chip-bg: var(--ds-n-60);
+  --chip-bg-hover: rgba(38, 49, 72, .06);
+  --cal-range: rgba(38, 49, 72, .06);
+  --cal-range-hover: rgba(38, 49, 72, .1);
+  --cal-endpoint: var(--ds-n-1000);
+
+  --ds-shadow-pop: 0 8px 24px 0 rgba(0, 0, 0, .12);
+  --ds-ease: cubic-bezier(.4, 0, .2, 1);
+  --ds-dur: .2s;
+
+  /* ---------- hardcoded light-only accents (tokenised for dark mode) ---------- */
+  --toast-shadow: 0 8px 28px rgba(0, 0, 0, .16);
+  --alert-bg: #fff4f4;
+  --alert-border: #ffd9d9;
+  --alert-text: #a11a1a;
+  --toast-ok: #10b981;
+  --toast-warn: #f59e0b;
+  --toast-err: #ef4444;
+  --on-success: #fff;
+  --on-accent: #fff;
+  /* Ink stays ink in light mode. */
+  --ds-brand-ink-fill: var(--ds-brand-ink);
+  --ds-brand-ink-hover-fill: var(--ds-brand-ink-hover);
+  /* Raised selected tab: light gets a shadow, dark gets a subtle inset. */
+  --tab-active-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+}
+
+/* ============================================================
+   Dark palette — follows the OS, no toggle. Only the semantic
+   tokens are overridden; every component keeps using var(--*),
+   so nothing else has to know a dark mode exists.
+   ============================================================ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* DeepSeek bluish neutrals, inverted: ink surfaces + light text.
+       The chart's data hues are left untouched — colour is reserved
+       for data in both themes. */
+    --ds-n-00: #191c23;
+    --ds-n-50: #0f1115;
+    --ds-n-60: #242832;
+    --ds-n-600: #9ba1ac;
+    --ds-n-700: #b9bfca;
+    --ds-n-1000: #e8eaef;
+
+    --ds-b-450: #9ab2ff;
+    --ds-b-500: #7c9bff;
+
+    /* Brand ink becomes a light fill with dark foreground so the
+       primary button and selected states keep the same hierarchy. */
+    --ds-brand-ink: #e8eaef;
+    --ds-brand-ink-hover: #cdd2dc;
+    --ds-brand-fg: #0f1115;
+    --ds-success: #34d399;
+    --ds-success-strong: #10b981;
+    --on-success: #0f1115;
+    --on-accent: #0f1115;
+    --tab-active-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+
+    --bg: var(--ds-n-50);
+    --panel: var(--ds-n-00);
+    --border: rgba(255, 255, 255, .1);
+    --text: var(--ds-n-1000);
+    --muted: var(--ds-n-600);
+    --accent: var(--ds-b-500);
+    --amber: #fbbf24;
+    --red: #f87171;
+    --shadow: none;
+
+    /* Tooltips and popovers: raised surfaces, never grey text on colour. */
+    --ds-tip-bg: #262a33;
+    --ds-tip-fg: var(--ds-n-1000);
+    --ds-tip-dim: #aeb4bf;
+    --ds-tip-shadow: 0 6px 16px 0 rgba(0, 0, 0, .4),
+                     0 3px 6px -4px rgba(0, 0, 0, .5),
+                     0 9px 28px 8px rgba(0, 0, 0, .3);
+
+    --tip-bg: #262a33;
+    --tip-text: var(--ds-n-1000);
+    --tip-muted: #b9bfca;
+    --tip-dim: #aeb4bf;
+    --tip-shadow: 0 0 1px 0 rgba(255, 255, 255, .12),
+                  0 12px 32px 0 rgba(0, 0, 0, .5);
+
+    --chip-bg: #242832;
+    --chip-bg-hover: rgba(255, 255, 255, .08);
+    --cal-range: rgba(124, 155, 255, .16);
+    --cal-range-hover: rgba(124, 155, 255, .26);
+    --cal-endpoint: var(--ds-n-1000);
+
+    --ds-shadow-pop: 0 8px 24px 0 rgba(0, 0, 0, .5);
+
+    --toast-shadow: 0 8px 28px rgba(0, 0, 0, .5);
+    --alert-bg: #2a1618;
+    --alert-border: #5c2a2e;
+    --alert-text: #fca5a5;
+    --toast-ok: #34d399;
+    --toast-warn: #fbbf24;
+    --toast-err: #f87171;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei",
+        Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page { max-width: 1180px; margin: 0 auto; padding: 28px 24px 56px; }
+

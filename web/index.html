@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="light dark" />
+<title>CreditPanel 积分面板</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+<!-- 分文件而不是 @import：@import 是串行的，会把样式加载变成两跳。 -->
+<link rel="stylesheet" href="/static/styles/tokens.css" />
+<link rel="stylesheet" href="/static/styles/base.css" />
+<link rel="stylesheet" href="/static/styles/tabs.css" />
+<link rel="stylesheet" href="/static/styles/cards.css" />
+<link rel="stylesheet" href="/static/styles/chart.css" />
+<link rel="stylesheet" href="/static/styles/range.css" />
+<link rel="stylesheet" href="/static/styles/checkin.css" />
+<link rel="stylesheet" href="/static/styles/table.css" />
+<link rel="stylesheet" href="/static/styles/pool.css" />
+</head>
+<body>
+<div class="page">
+
+  <!-- No brand block: the three tabs already name the account, and the panel
+       below each tab repeats it. A logo + "积分用量" title above them was a third
+       copy of the same fact, taking the top of every page. -->
+  <!-- Three independent dashboards. The tabs swap whole sections rather than
+       filtering one page, because each account has its own credentials, its own
+       refresh cadence and its own failure mode — and because a WorkBuddy usage
+       range has no meaning for a MiniMax balance. -->
+  <div class="tab-row">
+    <nav class="tabs" id="provider-tabs" role="tablist" aria-label="账号">
+      <button class="tab" role="tab" id="tab-wb" data-tab="wb"
+              aria-controls="panel-wb" aria-selected="true">WorkBuddy</button>
+      <button class="tab" role="tab" id="tab-trae" data-tab="trae"
+              aria-controls="panel-trae" aria-selected="false" tabindex="-1">Trae CN</button>
+      <button class="tab" role="tab" id="tab-minimax" data-tab="minimax"
+              aria-controls="panel-minimax" aria-selected="false" tabindex="-1">MiniMax Code</button>
+    </nav>
+    <!-- WorkBuddy 账号切换：与上面三个 tab 一样的平铺分段控件，每个账号一段。
+         只在 WorkBuddy 标签页出现，因为池里只有 WorkBuddy 凭证。 -->
+    <nav class="tabs acct-tabs" id="acct-switch" aria-label="WorkBuddy 账号" hidden></nav>
+    <!-- 更新于 / 刷新 与两个胶囊同排齐平，三者统一 36px 高。 -->
+    <div class="topbar-right">
+      <span class="stamp" id="stamp"></span>
+      <button class="btn" id="refresh">
+        <span id="refresh-label">刷新</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="alert" id="alert" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- ============================ WorkBuddy ============================ -->
+  <section id="panel-wb" role="tabpanel" aria-labelledby="tab-wb" class="tabpanel">
+    <!-- KPI cards: a label and a value each. -->
+    <section class="cards">
+      <div class="card">
+        <div class="card-label">剩余积分</div>
+        <div class="card-value" id="kpi-remain">–</div>
+      </div>
+      <div class="card">
+        <div class="card-label">已用积分</div>
+        <div class="card-value" id="kpi-used">–</div>
+      </div>
+      <div class="card">
+        <div class="card-label">请求次数</div>
+        <div class="card-value" id="kpi-req">–</div>
+      </div>
+    </section>
+
+    <!-- Trend: each bar is the day's credits, stacked by model.
+         The 时间维度 picker lives in this header rather than the top bar: it
+         controls this chart only, so it belongs next to what it changes. -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-tools">
+          <!-- 时间维度: DeepSeek-style dropdown + dual-month calendar.
+               Granularity is automatic: a single-day range is charted hourly,
+               anything longer is charted daily (matching DeepSeek's usage page,
+               which has no manual grain switch).
+
+               The whole control is built by createRangePicker() and mounted
+               here, so all three tabs run the same code. -->
+          <div class="range" id="wb-range"></div>
+        </div>
+        <!-- Daily check-in. Hidden until the backend confirms a running
+             campaign, so the button never offers a claim that cannot succeed. -->
+        <span class="checkin-wrap" id="wb-checkin-wrap" hidden>
+          <button class="btn checkin" id="wb-checkin" aria-describedby="wb-checkin-tip">
+            <span id="wb-checkin-label">每日签到</span>
+          </button>
+          <div class="ds-tooltip" id="wb-checkin-tip" role="tooltip" hidden></div>
+        </span>
+      </div>
+
+      <div class="chart-wrap" id="wb-chart-wrap">
+        <svg id="wb-chart" class="chart" preserveAspectRatio="none"></svg>
+        <div class="chart-empty" id="wb-chart-empty" hidden>该区间没有用量记录</div>
+        <div class="tip" id="wb-tip" hidden role="tooltip"></div>
+      </div>
+    </section>
+
+    <!-- Credit packages -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>积分包与到期时间</h2>
+        <span class="muted" id="packs-note"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="table packs-table">
+          <colgroup>
+            <col />
+            <col style="width:110px" />
+            <col style="width:110px" />
+            <col style="width:150px" />
+            <col style="width:110px" />
+            <col style="width:170px" />
+            <col style="width:170px" />
+            <col style="width:100px" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>积分包</th>
+              <th class="num">剩余</th>
+              <th class="num">总量</th>
+              <th class="share">占比</th>
+              <th class="num">已用</th>
+              <th>入账时间</th>
+              <th>到期时间</th>
+              <th class="num">剩余天数</th>
+            </tr>
+          </thead>
+          <tbody id="packs"></tbody>
+        </table>
+      </div>
+      <details class="packs-more" id="packs-more" hidden>
+        <summary id="packs-more-summary"></summary>
+        <div class="table-wrap">
+          <table class="table packs-table">
+            <colgroup>
+              <col />
+              <col style="width:110px" />
+              <col style="width:110px" />
+              <col style="width:150px" />
+              <col style="width:110px" />
+              <col style="width:170px" />
+              <col style="width:170px" />
+              <col style="width:100px" />
+            </colgroup>
+            <tbody id="packs-dead"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  </section>
+
+  <!-- ===================== 账号面板模板（MiniMax / Trae） ===================== -->
+  <!-- 两个账号面板的结构逐行相同，只有 id 前缀与三处文案不同。与其复制两遍
+       再让它们慢慢漂移，不如在这里定义一次，由 panels/account.js 克隆两份、
+       按配置改写前缀与文案。 -->
+  <template id="account-panel">
+    <section class="tabpanel" hidden>
+      <section class="cards">
+        <div class="card">
+          <div class="card-label">剩余积分</div>
+          <div class="card-value" data-slot="kpi-remain">–</div>
+        </div>
+        <div class="card">
+          <div class="card-label">已用积分</div>
+          <div class="card-value" data-slot="kpi-used">–</div>
+        </div>
+        <div class="card">
+          <div class="card-label" data-slot="kpi-third-label">入账合计</div>
+          <div class="card-value" data-slot="kpi-third">–</div>
+        </div>
+      </section>
+
+      <div class="alert" data-slot="alert" hidden></div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-tools">
+            <div class="range" data-slot="range"></div>
+          </div>
+          <!-- 签到按钮与 WorkBuddy 一样在图表标题栏右侧；与图表共用一行，
+               不再单独占一个「签到进度」栏。 -->
+          <span class="checkin-wrap" data-slot="checkin-wrap" hidden>
+            <button class="btn checkin" data-slot="checkin">
+              <span data-slot="checkin-label">每日签到</span>
+            </button>
+            <div class="ds-tooltip" data-slot="checkin-tip" role="tooltip" hidden></div>
+          </span>
+        </div>
+        <div class="chart-wrap" data-slot="chart-wrap">
+          <svg class="chart" data-slot="chart" preserveAspectRatio="none"></svg>
+          <div class="chart-empty" data-slot="chart-empty" hidden></div>
+          <div class="tip" data-slot="tip" hidden role="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>积分包与到期时间</h2>
+          <span class="muted" data-slot="packs-note"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="table packs-table">
+            <colgroup>
+              <col />
+              <col style="width:110px" />
+              <col style="width:110px" />
+              <col style="width:150px" />
+              <col style="width:110px" />
+              <col style="width:170px" />
+              <col style="width:170px" />
+              <col style="width:100px" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>积分包</th>
+                <th class="num">剩余</th>
+                <th class="num">总量</th>
+                <th class="share">占比</th>
+                <th class="num">已用</th>
+                <th>入账时间</th>
+                <th>到期时间</th>
+                <th class="num">剩余天数</th>
+              </tr>
+            </thead>
+            <tbody data-slot="packs"></tbody>
+          </table>
+        </div>
+        <details class="packs-more" data-slot="detail" hidden>
+          <summary data-slot="detail-summary"></summary>
+          <div class="table-wrap">
+            <table class="table packs-table">
+              <colgroup>
+                <col />
+                <col style="width:110px" />
+                <col style="width:110px" />
+                <col style="width:150px" />
+                <col style="width:110px" />
+                <col style="width:170px" />
+                <col style="width:170px" />
+                <col style="width:100px" />
+              </colgroup>
+              <tbody data-slot="detail-body"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    </section>
+  </template>
+
+</div>
+
+<script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

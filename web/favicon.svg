@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- App mark: an ink "WB" tile. The page header no longer carries a logo,
+     so the tab icon is now the only place this mark appears.
+
+     Ink, not blue. DeepSeek's brand token is the neutral-bluish-1000 token
+     (#0f1115); blue is reserved for data, which is why the chart palette in
+     app.js owns #4d6bfe. The previous favicon used that exact data blue, so
+     the tab and the header mark disagreed.
+
+     Geometry is the header tile scaled 40px -> 32 units:
+       radius        10/40  -> rx 8
+       font-size     14/40  -> 11.2
+       letter-spacing .5/40 -> .4
+     The font stack mirrors the body font in style.css so the glyphs are cut
+     from the same face rather than a generic sans-serif. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <rect width="32" height="32" rx="8" fill="#0f1115"/>
+  <text x="16" y="20" text-anchor="middle" fill="#ffffff"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', Roboto, 'Helvetica Neue', Arial, sans-serif"
+        font-size="11.2" font-weight="700" letter-spacing="0.4">WB</text>
+</svg>

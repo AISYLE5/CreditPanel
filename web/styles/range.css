@@ -1,0 +1,138 @@
+/* ---------- 时间维度 picker ----------
+   Geometry and colours mirror DeepSeek's own filter control:
+   trigger = 36px pill (--dsl-select-height / radius 18px), panel radius 24px,
+   shadow 0 8px 24px rgba(0,0,0,.12), date cell 32px with 10px radius. */
+.range { position: relative; }
+.range-trigger {
+  display: inline-flex; align-items: center; gap: 12px;
+  background: var(--chip-bg); border: none;
+  height: 36px; border-radius: 18px; padding: 0 14px;
+  font: inherit; font-size: 14px; color: var(--text);
+  cursor: pointer; user-select: none;
+  transition: box-shadow var(--ds-dur) var(--ds-ease),
+              background-color var(--ds-dur) var(--ds-ease);
+}
+.range-trigger:hover { background: var(--chip-bg-hover); }
+.range-trigger:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+.range-label { color: var(--muted); white-space: nowrap; }
+/* DeepSeek splits label | value with a 1px hairline. */
+.range-label::after {
+  content: ""; display: inline-block; vertical-align: middle;
+  width: 1px; height: 14px; margin-left: 12px;
+  background: var(--border);
+}
+.range-value {
+  font-weight: 400; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 190px;
+}
+.range-caret {
+  width: 14px; height: 14px; color: var(--text); flex: none;
+  transition: transform var(--ds-dur) var(--ds-ease);
+}
+.range-trigger[aria-expanded="true"] .range-caret { transform: rotate(180deg); }
+
+.range-pop {
+  /* Anchored left: the picker sits at the panel's left edge now, so a
+     right-anchored popover would run off the side of the page. The menu is the
+     first column, which also puts it directly under the trigger. */
+  position: absolute; left: 0; top: calc(100% + 8px); z-index: 40;
+  display: flex; align-items: stretch;
+  background: var(--panel);
+  border-radius: 24px; box-shadow: var(--ds-shadow-pop);
+  overflow: hidden;
+}
+.range-pop[hidden] { display: none; }
+
+.range-menu {
+  list-style: none; margin: 0; padding: 6px;
+  min-width: 150px; border-right: 1px solid var(--border);
+}
+.range-menu li {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; height: 42px; padding: 0 16px; border-radius: 14px;
+  font-size: 14px; cursor: pointer; white-space: nowrap;
+  transition: background-color var(--ds-dur) var(--ds-ease);
+}
+.range-menu li:hover { background: var(--chip-bg-hover); }
+/* Selected row turns brand-blue, matching --dsl-menu-option-text-color-active. */
+.range-menu li.active { color: var(--accent); font-weight: 500; }
+.range-menu li.active::after {
+  content: ""; width: 13px; height: 8px; flex: none;
+  border-left: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg) translateY(-2px);
+}
+
+/* --- calendar (--dsl-date-picker-panel) --- */
+.range-cal { padding: 12px 16px 16px; }
+.range-cal[hidden] { display: none; }
+.cal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 8px;
+}
+.cal-nav {
+  width: 28px; height: 28px; flex: none; display: grid; place-items: center;
+  background: transparent; border: none; border-radius: 8px;
+  color: var(--muted); cursor: pointer;
+  transition: background-color var(--ds-dur) var(--ds-ease),
+              color var(--ds-dur) var(--ds-ease);
+}
+.cal-nav:hover { background: var(--chip-bg-hover); color: var(--text); }
+.cal-nav svg { width: 12px; height: 12px; }
+.cal-months {
+  flex: 1; display: flex; gap: 34px; justify-content: space-around;
+  font-size: 14px; font-weight: 500;
+}
+.cal-grids { display: flex; gap: 34px; }
+.cal-month { min-width: 228px; }
+.cal-week {
+  display: grid; grid-template-columns: repeat(7, 1fr);
+  margin-bottom: 2px;
+}
+.cal-week span {
+  text-align: center; font-size: 12px; color: var(--muted);
+  font-weight: 500; padding: 4px 0;
+}
+.cal-days { display: grid; grid-template-columns: repeat(7, 1fr); }
+/* 32px cells, 4px gaps — DeepSeek's --dsl-date-picker-panel-item-size. */
+.cal-day {
+  position: relative; height: 34px; display: grid; place-items: center;
+  font-size: 13px; cursor: pointer; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.cal-day.pad { visibility: hidden; }
+.cal-day .num {
+  position: relative; z-index: 1;
+  width: 32px; height: 32px; border-radius: 10px;
+  display: grid; place-items: center;
+  transition: background-color var(--ds-dur) var(--ds-ease),
+              color var(--ds-dur) var(--ds-ease);
+}
+.cal-day:not(.pad):not(.disabled):hover .num { background: var(--cal-range-hover); }
+/* Soft band between the two endpoints. */
+.cal-day.in-range .num { background: var(--cal-range); border-radius: 0; width: 100%; }
+.cal-day.in-range:hover .num { background: var(--cal-range-hover); }
+.cal-day.edge-start .num { border-radius: 10px 0 0 10px; }
+.cal-day.edge-end .num { border-radius: 0 10px 10px 0; }
+.cal-day.solo .num { border-radius: 10px; }
+/* Endpoints: solid dark disc, bold white numeral. */
+.cal-day.endpoint .num,
+.cal-day.endpoint:hover .num {
+  background: var(--cal-endpoint); color: var(--panel); font-weight: 600;
+}
+.cal-day.disabled { color: var(--muted); cursor: not-allowed; }
+.cal-day.disabled .num { opacity: .38; }
+
+.cal-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; margin-top: 12px; padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.cal-picked { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cal-ok {
+  height: 32px; padding: 0 18px; border-radius: 999px;
+  border: none; background: var(--accent); color: var(--on-accent);
+  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: background-color var(--ds-dur) var(--ds-ease);
+}
+.cal-ok:hover:not(:disabled) { background: var(--ds-b-450); }
+.cal-ok:disabled { opacity: .45; cursor: not-allowed; }

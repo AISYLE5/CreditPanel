@@ -1,0 +1,63 @@
+/* ---------- top bar ---------- */
+/* 更新于 / 刷新 已并入 .tab-row，与两个胶囊同排齐平。 */
+.topbar-right {
+  display: flex; align-items: center; gap: 8px;
+  margin-left: auto; /* 推到行尾，与左侧胶囊组对齐 */
+}
+
+/* "更新于 09/15_22:24:16" — a quiet timestamp beside the controls.
+   Tabular figures stop the width jittering as the seconds tick over. */
+.stamp {
+  color: var(--muted); font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; margin-right: 4px;
+}
+
+/* .ds-button — height 36px, radius 4096px (full pill), font 14px, tabular-nums.
+   .ds-button--outlined.ds-button--outlinedNeutral — border --dsw-alias-border-l2,
+   hover fill --dsw-alias-interactive-bg-hover, text stays label-primary. */
+.btn {
+  height: 36px; padding: 0 14px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4096px;
+  font-size: 14px; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background .2s var(--ds-ease), border-color .2s var(--ds-ease),
+              color .2s var(--ds-ease), opacity .2s var(--ds-ease);
+  font-family: inherit;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.btn:hover:not(:disabled) { background: var(--chip-bg-hover); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+/* .ds-button--primary: ink fill, foreground --dsw-alias-label-primary-foreground. */
+.btn.primary {
+  background: var(--ds-brand-ink); border-color: var(--ds-brand-ink);
+  color: var(--ds-brand-fg); font-weight: 500;
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--ds-brand-ink-hover); border-color: var(--ds-brand-ink-hover);
+}
+
+/* ---------- toast (sign-in result) ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 12px);
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-left: 3px solid var(--accent);
+  border-radius: 10px; padding: 11px 16px; font-size: 13px;
+  box-shadow: var(--toast-shadow);
+  opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s;
+  z-index: 50; max-width: min(90vw, 420px);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast[hidden] { display: none; }
+.toast.ok { border-left-color: var(--toast-ok); }
+.toast.warn { border-left-color: var(--toast-warn); }
+.toast.err { border-left-color: var(--toast-err); }
+
+/* ---------- alert ---------- */
+.alert {
+  background: var(--alert-bg); border: 1px solid var(--alert-border);
+  color: var(--alert-text);
+  padding: 11px 14px; border-radius: 10px; margin-bottom: 18px; font-size: 13px;
+}
+.alert[hidden] { display: none; }

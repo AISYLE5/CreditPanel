@@ -1,0 +1,125 @@
+/* ---------- 每日签到 button ---------- */
+/* Wrapper carries the hover because a disabled button emits no mouse events. */
+.checkin-wrap { position: relative; display: inline-flex; }
+.checkin-wrap[hidden] { display: none; }
+/* Same width as 刷新: the widest check-in label (签到中 / 已签到, 3 chars) is
+   narrower than 刷新中…, so sharing the reserved width keeps the two buttons
+   identical and stops the row shifting when the label swaps. */
+.checkin { display: inline-flex; align-items: center; min-width: 102px; }
+.checkin[hidden] { display: none; }
+/* An unclaimed day is the only state worth drawing attention to - green, the
+   one place on the page that colour is spent. */
+.checkin.claimable {
+  background: var(--ds-success); border-color: var(--ds-success);
+  color: var(--on-success);
+  font-weight: 500;
+}
+.checkin.claimable:hover:not(:disabled) {
+  background: var(--ds-success-strong); border-color: var(--ds-success-strong);
+}
+/* 已签到 / 领取中 are status readouts, so they wear the same colours as the
+   刷新 button rather than a state hue. Both keep full opacity: they report a
+   state, they are not dead controls, so the muted .btn:disabled fade would
+   misrepresent them. */
+.checkin.done,
+.checkin.done:disabled { opacity: 1; cursor: default; color: var(--text); }
+
+/* 领取中 drops the green - only a claimable day is highlighted - and mirrors
+   .btn.busy on 刷新: muted label, progress cursor, no colour change. The
+   `claimable` class is still on the element during a claim, so this rule has
+   to come after it to win on equal specificity. */
+.checkin.busy,
+.checkin.busy:disabled {
+  opacity: 1; cursor: progress; color: var(--muted);
+  background: var(--panel); border-color: var(--border);
+}
+
+/* ---------- tooltip (签到说明) ---------- */
+/* .ds-tooltip.ds-tooltip--m — geometry verbatim:
+     padding 6px 12px, radius 10px, font --ds-font-size-m/--ds-line-height-m,
+     bg --dsw-alias-tooltip-bg, shadow --dsl-tooltip-box-shadow.
+   The arrow is the --sharp variant: a rotated square of the same fill. */
+.ds-tooltip {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 60;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 28px));
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--ds-tip-bg);
+  color: var(--ds-tip-fg);
+  font-size: 14px;
+  line-height: 25px;
+  font-weight: 400;
+  text-align: left;
+  box-shadow: var(--ds-tip-shadow);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity .16s var(--ds-ease), transform .16s var(--ds-ease);
+}
+.ds-tooltip[hidden] { display: none; }
+.ds-tooltip.show { opacity: 1; transform: translateY(0); }
+/* Arrow: 8px square rotated 45°, sitting half outside the top edge. */
+.ds-tooltip::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 18px;
+  width: 11.3px; height: 11.3px;   /* 8px * 1.414 */
+  background: var(--ds-tip-bg);
+  transform: translateY(-50%) rotate(45deg);
+  border-radius: 1px;
+}
+
+/* Rows: label left, value right — a plain key/value list, no icons.
+   Scoped to .ds-tooltip because the chart tooltip below defines its own
+   .tip-row; unscoped, these two rules collide on equal specificity and the
+   later one silently wins. */
+.ds-tooltip .tip-title {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ds-tooltip .tip-sep {
+  height: 1px;
+  margin: 5px 0;
+  /* Was rgba(255,255,255,.14) for the dark chip; on the light popover that is
+     invisible. Use the same hairline as every other divider on the page. */
+  background: var(--border);
+}
+.ds-tooltip .tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+  white-space: nowrap;
+}
+.ds-tooltip .tip-k { color: var(--ds-tip-dim); }
+.ds-tooltip .tip-v { font-variant-numeric: tabular-nums; }
+.ds-tooltip .tip-note {
+  margin-top: 5px;
+  color: var(--ds-tip-dim);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  max-width: 240px;
+}
+/* Dots for the week strip: filled = claimed, hollow = not yet.
+   inline-flex, not flex — a block-level flex box would push the "2/7" count
+   onto its own line inside the row. */
+.ds-tooltip .tip-week {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 4px;
+  margin-right: 6px;
+}
+.ds-tooltip .tip-week i {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; opacity: .28;
+}
+.ds-tooltip .tip-week i.on { opacity: 1; background: var(--ds-success); }

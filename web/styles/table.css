@@ -1,0 +1,56 @@
+/* ---------- exhausted packages ---------- */
+.packs-more { margin-top: 10px; }
+.packs-more > summary {
+  cursor: pointer; color: var(--muted); font-size: 12.5px;
+  padding: 7px 2px; user-select: none; list-style: revert;
+}
+.packs-more > summary:hover { color: var(--accent); }
+.packs-more .packs-table { opacity: .72; }
+
+/* ---------- credit package table ---------- */
+/* 固定布局 + colgroup：各上游的列宽必须一致，否则切标签时数字会左右跳。
+   auto 布局下每张表按自己的内容算列宽，同一列在三个面板里能差出几十像素。 */
+.packs-table { table-layout: fixed; }
+.packs-table td { padding: 6px 10px; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+.packs-table th { overflow: hidden; text-overflow: ellipsis; }
+.packs-table .pack-name { font-weight: 500; }
+.packs-table .strong { font-weight: 650; font-size: 13.5px; }
+.packs-table .muted { color: var(--muted); }
+.packs-table .share { width: 132px; white-space: nowrap; }
+.packs-table .share .mini-track {
+  display: inline-block; vertical-align: middle;
+  width: 92px; height: 5px; background: var(--border);
+  border-radius: 999px; overflow: hidden;
+}
+.packs-table .share .mini-fill {
+  height: 100%; background: var(--accent); border-radius: 999px;
+}
+.packs-table .share .mini-fill.low { background: var(--amber); }
+.packs-table .share .mini-fill.out { background: var(--red); }
+.packs-table .share .mini-pct {
+  display: inline-block; vertical-align: middle;
+  color: var(--muted); font-size: 11.5px; margin-left: 7px;
+  font-variant-numeric: tabular-nums; min-width: 30px;
+}
+.packs-table .days { color: var(--muted); font-variant-numeric: tabular-nums; }
+.packs-table .days.low { color: var(--amber); font-weight: 650; }
+.packs-table .days.out { color: var(--red); font-weight: 650; }
+.nowrap { white-space: nowrap; }
+
+/* ---------- 其他签到 table (retired) ----------
+   The two grants used to be one read-only row each at the foot of the page. They
+   are now full panels of their own (see the tabs), sharing the credit-package
+   table styling above, so the dedicated .others-* rules are gone. */
+
+/* ---------- table ---------- */
+.table-wrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th {
+  text-align: left; color: var(--muted); font-weight: 550; font-size: 12px;
+  padding: 9px 10px; border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; background: var(--panel); z-index: 1;
+}
+.table td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.table tr:last-child td { border-bottom: none; }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.empty { color: var(--muted); font-size: 13px; padding: 14px 0; text-align: center; }
