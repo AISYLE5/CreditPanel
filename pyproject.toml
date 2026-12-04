@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "creditpanel"
-version = "0.1.0"
+version = "0.1.1b1"
 description = "WorkBuddy / MiniMax Code / Trae CN 积分与签到面板"
 requires-python = ">=3.11"
 dependencies = [

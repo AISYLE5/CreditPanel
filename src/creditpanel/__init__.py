@@ -7,4 +7,4 @@
     creditpanel.domain    业务逻辑：各上游（providers/）与它们的共用底座
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1-beta.1"
