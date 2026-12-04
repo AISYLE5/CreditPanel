@@ -250,6 +250,20 @@ def auto_claim_everything() -> bool:
     return claimed_any
 
 
+def _claim_pass() -> None:
+    """启动时那一轮领取，外加一件必须做的事：无论结果如何都要放行等着的请求。
+
+    领取抛异常（上游抽风、没网）时闸不能一直关着——那会让页面的签到按钮
+    一直停在「加载中」直到超时。所以用 try/finally，而不是只写一个调用。
+    """
+    try:
+        auto_claim_everything()
+    except Exception as exc:  # noqa: BLE001 - 领取失败不该让启动器崩
+        say(f"⚠️  启动签到未完成：{exc}")
+    finally:
+        deps.finish_startup_claim()
+
+
 def running_dashboard(port: int) -> bool:
     """Is OUR dashboard already serving on this port?
 
@@ -354,9 +368,12 @@ def main() -> None:
     # 慢的时候更久），而它和首屏没有依赖关系——页面自己有签到按钮，也自己
     # 会取余额。把端口压在签到后面，等于让每一次启动都白等一个上游往返。
     threading.Thread(target=_warm_disk_caches, name="warm-cache", daemon=True).start()
+    # 闸先关：页面是同一时刻被打开的，它首屏那次 /api/checkin 若跑在领取前面，
+    # 就会画出领取之前的绿色「签到」。关着的那段时间里签到态会等，领取一结束
+    # （成功、失败、超时都算）立刻放行——见 api/deps.wait_for_startup_claim。
+    deps.startup_claiming()
     threading.Thread(
-        target=auto_claim_everything,
-        kwargs={},
+        target=_claim_pass,
         name="claim-pass",
         daemon=True,
     ).start()

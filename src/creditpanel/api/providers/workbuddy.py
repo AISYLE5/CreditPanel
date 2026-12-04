@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
+from creditpanel.core import config
 from creditpanel.core.errors import WorkBuddyError
 from creditpanel.domain.providers.workbuddy import MAX_QUERY_DAYS, BillingClient, pool
 
@@ -49,6 +50,10 @@ def checkin(
     client = deps.client_for(account)
     if refresh:
         client.invalidate()
+    else:
+        # 启动器正在替这台机器上的每个账号领签到。此刻回答，很可能答的是
+        # 领取之前的世界（「今日可领」），而页面首屏正好只取这一次。
+        deps.wait_for_startup_claim()
     return client.checkin()
 
 
@@ -104,6 +109,9 @@ def overview(
     client = deps.client_for(account)
     if refresh:
         client.invalidate()
+    # 签到态是顺带信息：等一会儿启动领取，别把「今日可领」当成最终答案发出去。
+    # 等不到就算了——前端自己那次 /api/checkin 会负责，这里的 null 不会覆盖它。
+    checkin_ready = deps.wait_for_startup_claim(config.STARTUP_CLAIM_SIDE_WAIT_SECONDS)
     end = date.today()
     start = end - timedelta(days=days - 1)
 
@@ -117,7 +125,7 @@ def overview(
         checkin_future = workers.submit(_safe_checkin, client)
         result = usage_future.result()
         result["credits"] = credits_future.result()
-        result["checkin"] = checkin_future.result()
+        result["checkin"] = checkin_future.result() if checkin_ready else None
     return result
 
 

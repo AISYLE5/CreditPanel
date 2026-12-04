@@ -381,7 +381,14 @@ export function renderPool() {
   } else if (!wbPool.accounts.length) {
     box.innerHTML = '<span class="acct-empty">无账号</span>';
   } else {
+    // 滑块是容器的子元素，innerHTML 会把上一次已经摆好位置的它一起删掉。
+    // 新建的滑块从 translateX(0)（第一段）出发，再带着 .2s 过渡滑到真正选中的
+    // 那一段——于是每次重绘（刷新、领取后）都能看到选中块「先瞬移到第一个再
+    // 瞬移回来」。先摘下它，重建按钮后再原样放回，位置就从头到尾没动过。
+    const thumb = box.querySelector('.tab-thumb');
+    if (thumb) thumb.remove();
     box.innerHTML = wbPool.accounts.map(accountSegment).join('');
+    if (thumb) box.appendChild(thumb);
   }
   positionThumb(box);
 }

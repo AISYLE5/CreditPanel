@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from fastapi import HTTPException
@@ -31,6 +32,38 @@ _account_disk_cache = {
     name: DiskSnapshotCache(name, ttl=config.ACCOUNTS_DISK_TTL_SECONDS)
     for name in providers.GRANT_PROVIDERS
 }
+
+
+# ---------------- 启动领取闸 ----------------
+
+# 启动器在上行路径上替所有账号领签到，而浏览器是同一时刻被打开的：页面首屏的
+# /api/checkin 很可能跑在那轮领取前面，于是拿到领取之前的「今日可领」，画出一个
+# 绿色按钮——按下去只会被告知今天已签到。刷新一次就正常了，因为那时领取早已落定。
+#
+# 所以页面取签到态时先等一下这轮领取（上限 STARTUP_CLAIM_WAIT_SECONDS）。闸只在
+# 启动器显式打开时生效：作为库导入、或者直接 uvicorn 起服务时它一直是打开的，
+# 页面行为与以前完全一样。
+_startup_claim = threading.Event()
+_startup_claim.set()
+
+
+def startup_claiming() -> None:
+    """启动器的领取 pass 开始了：在它结束前，签到态先别回答。"""
+    _startup_claim.clear()
+
+
+def finish_startup_claim() -> None:
+    """领取 pass 结束（成功、失败、超时都算）：放行所有等待的请求。"""
+    _startup_claim.set()
+
+
+def wait_for_startup_claim(timeout: float | None = None) -> bool:
+    """等启动领取落定。返回是否等到了（超时返回 False，调用方照常回答）。"""
+    if timeout is None:
+        timeout = config.STARTUP_CLAIM_WAIT_SECONDS
+    if timeout <= 0:
+        return _startup_claim.is_set()
+    return _startup_claim.wait(timeout)
 
 
 def default_client() -> BillingClient:

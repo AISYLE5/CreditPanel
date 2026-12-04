@@ -82,6 +82,17 @@ CHECKIN_NOT_ELIGIBLE = {1002}
 # "全部"预设向前探测的最远跳数，每跳 MAX_WINDOW_DAYS 天。24 跳约两年。
 MAX_EARLIEST_HOPS = 24
 
+# ---------------- 启动领取 ----------------
+
+# 页面取签到态时，等启动器那轮领取落定的上限。领取通常 ~1 秒；超过这个时间
+# 就交回当前值——首屏不能为一个后台任务无限陪跑。
+STARTUP_CLAIM_WAIT_SECONDS = 10.0
+
+# 首屏载荷（/api/overview）里的签到态只是顺带信息：等这么久还没等到领取结束
+# 就交回 null，让前端保留自己那次 /api/checkin 的结果，而不是先画一个可能
+# 已经过期的绿色按钮。
+STARTUP_CLAIM_SIDE_WAIT_SECONDS = 2.0
+
 # ---------------- 进程 ----------------
 
 DEFAULT_HOST = "127.0.0.1"

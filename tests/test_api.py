@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 import unittest
 from datetime import date
 from unittest.mock import MagicMock, patch
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from creditpanel.api import deps
+from creditpanel.core import config
 from creditpanel.core.errors import CheckinError, WorkBuddyError
 from creditpanel.main import app
 
@@ -210,6 +212,64 @@ class TestAccountRoutes(unittest.TestCase):
             resp = self.api.post("/api/minimax/checkin")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["state"], "claimed")
+
+
+class TestStartupClaimGate(unittest.TestCase):
+    """启动器正在领签到时，签到态不能先答「今日可领」。
+
+    页面与启动器是同一时刻开始的：页面首屏那次 /api/checkin 跑在领取前面，就会
+    画出领取之前的绿色按钮，而按下去只会被告知今天已签到。闸让那次请求等一下，
+    等启动器那轮领取落定再回答。
+    """
+
+    def setUp(self):
+        self.api = TestClient(app, raise_server_exceptions=False)
+        deps.finish_startup_claim()
+
+    def tearDown(self):
+        deps.finish_startup_claim()
+
+    def test_checkin_waits_for_the_launch_claim(self):
+        seen = {}
+
+        def slow_checkin():
+            seen["claim_finished"] = deps.wait_for_startup_claim(0)
+            return {"active": True, "claimable": False}
+
+        client = _client()
+        client.checkin = slow_checkin
+        deps.startup_claiming()
+        threading.Timer(0.3, deps.finish_startup_claim).start()
+        with patch.object(deps, "client_for", return_value=client):
+            resp = self.api.get("/api/checkin")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["claimable"])
+        self.assertTrue(seen["claim_finished"], "签到态没有等启动领取落定")
+
+    def test_refresh_skips_the_wait(self):
+        """refresh=true 是「现在就去问」，不该被启动领取挡住。"""
+        client = _client()
+        deps.startup_claiming()
+        try:
+            with patch.object(deps, "client_for", return_value=client):
+                resp = self.api.get("/api/checkin?refresh=true")
+        finally:
+            deps.finish_startup_claim()
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("invalidate", client.calls)
+
+    def test_overview_drops_checkin_instead_of_waiting_forever(self):
+        """首屏的签到态只是顺带信息：等不到就发 null，让前端自己那次请求说了算。"""
+        client = _client()
+        deps.startup_claiming()
+        try:
+            with patch.object(deps, "client_for", return_value=client), \
+                 patch.object(config, "STARTUP_CLAIM_SIDE_WAIT_SECONDS", 0.05):
+                resp = self.api.get("/api/overview?days=7")
+        finally:
+            deps.finish_startup_claim()
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(resp.json()["checkin"])
 
 
 if __name__ == "__main__":
