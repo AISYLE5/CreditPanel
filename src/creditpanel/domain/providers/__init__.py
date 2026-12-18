@@ -95,13 +95,19 @@ def snapshot(provider: str, *, claim: bool = False) -> dict[str, Any]:
     `claim` 会先领取再读余额：领取会改变余额，所以顺序不能互换。两半各自
     降级——余额失败只是 `balance: None` 加原因，签到失败也仍然交回余额那半。
     """
-    # 签到态与余额是两次独立的上游读取：串行时要等两者之和，并行只需等最慢的
-    # 一个。余额失败仍只降级成字段，不影响签到态。
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        checkin_future = pool.submit(run_one, provider, claim=claim)
-        balance_future = pool.submit(_safe_balance, provider)
-        result = checkin_future.result()
-        balance, balance_error = balance_future.result()
+    if claim:
+        # 领取会改变余额：必须等领取落定后再读，否则余额可能仍是领取之前的
+        # 那份（面板上就会看到「签到成功」但数字没动）。
+        result = run_one(provider, claim=True)
+        balance, balance_error = _safe_balance(provider)
+    else:
+        # 签到态与余额是两次独立的上游读取：串行时要等两者之和，并行只需等最慢的
+        # 一个。余额失败仍只降级成字段，不影响签到态。
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            checkin_future = pool.submit(run_one, provider, claim=False)
+            balance_future = pool.submit(_safe_balance, provider)
+            result = checkin_future.result()
+            balance, balance_error = balance_future.result()
     payload = result.as_dict()
     payload["balance"] = balance
     payload["balanceError"] = balance_error

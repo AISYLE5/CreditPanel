@@ -4,6 +4,8 @@
 
 * 状态与领取都是 HTTP 200，真正的结论在 `base_resp.status_code` 里。
 * `timezone_id` 必须是 IANA 名，`+08:00` 会被拒；它决定"今天"是哪天。
+  （2026-12-18 起签到改走官方 CLI 形态的签名请求，不再只带 `timezone_id`；
+  见 `.signin` 模块的说明。）
 * OAuth 令牌对会轮换，续期后必须写回插件自己的文件，否则插件拿着作废的
   refresh token。
 * 余额只认 `op_credit_summary.total_remaining_amount`：同响应里的
@@ -13,6 +15,11 @@
 * 按天 token 用量**不在签到网关上**：`usage_summary` 在开放平台域名
   `www.minimaxi.com`，签到与余额在 `agent.minimax.cn`，授权在 `account.minimax.cn`——
   三套域名各管一段，跨域取不到另两段的数据。
+* **凭领取回执判成功会骗人**：裸 Bearer 的 `POST signin/claim` 会回
+  `claim_result = 1`、`points = 400`，面板把 400 分记了上去，但上游积分包与
+  余额都没有变化（`signin/status` 仍是今天可领）。改成官方 CLI（mcode）形态的
+  请求（`code.minimax.cn` + 桌面参数 + `yy`/`x-signature` 签名 + realUserID）
+  当天实测：余额 +400、台账多一笔，`claim_result = 2` 幂等。详见 `.signin`。
 """
 
 from __future__ import annotations
@@ -21,9 +28,6 @@ import base64
 import hashlib
 import os
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -44,8 +48,8 @@ from ..base import (
     _write_json_private,
     credential_lock,
     local_day,
-    timezone_id,
 )
+from . import signin as signin_protocol
 
 # ---------------------------------------------------------------------------
 # MiniMax Code
@@ -56,6 +60,13 @@ MINIMAX_SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
 MINIMAX_MEMBERSHIP_PATH = "/matrix/api/v1/commerce/get_membership_info"
 MINIMAX_CREDIT_DETAILS_PATH = "/minimax-cloud/api/v1/credit/details"
 MINIMAX_TOKEN_PATH = "/oauth2/token"
+# 每日签到必须走官方 CLI（mcode）的网关域名，而不是余额的 agent.* 域名；
+# 国际区跟随官方 CLI 的 code.minimax.io。
+MINIMAX_SIGNIN_HOSTS = {
+    "cn": "https://code.minimax.cn",
+    "io": "https://code.minimax.io",
+    "com": "https://code.minimax.io",
+}
 
 # The ledger is paginated and the parameter is `page_number`: `page` is accepted
 # and then IGNORED, which would collect the same page forever. Page size is
@@ -124,6 +135,10 @@ class MiniMaxCheckin:
     def __init__(self, path: Path | None = None, state_path: Path | None = None) -> None:
         self.path = path or (dsh_home() / ".minimaxcode-auth.json")
         self.state_path = state_path or (dsh_home() / ".minimaxcode-state.json")
+        # 一次 status/claim 里 realUserID 会被用到两次（读状态、领奖励）：
+        # 按 token 记住，别为同一份身份多打一次上游。实例每次快照都是新的，
+        # 不会跨令牌轮换留存。
+        self._user_ids: dict[str, str] = {}
 
     # -- credential ---------------------------------------------------------
 
@@ -294,14 +309,58 @@ class MiniMaxCheckin:
 
     # -- endpoints ----------------------------------------------------------
 
+    def _real_user_id(self, region: str, token: str) -> str:
+        """账号的 ``realUserID`` —— 官方签到请求签名里的 ``user_id``。
+
+        取不到就拒绝构造签到请求（fail-closed），绝不回退到不带客户端形态的裸
+        Bearer 请求：那种请求上游会回一个"成功"却从不到账（见 signin.py 的说明）。
+        """
+        cached = self._user_ids.get(token)
+        if cached:
+            return cached
+        now_ms = _now_ms()
+        origin = MINIMAX_SIGNIN_HOSTS[region]
+        url, headers = signin_protocol.identity_request(
+            origin,
+            token,
+            now_ms=now_ms,
+            timezone_offset=signin_protocol.timezone_offset_seconds(now_ms),
+            region="cn" if region == "cn" else "en",
+        )
+        status, payload = _http(url, headers=headers)
+        if status != 200 or not isinstance(payload, dict):
+            raise CheckinError(f"账号身份接口返回 HTTP {status}")
+        real_user_id = signin_protocol.parse_real_user_id(payload)
+        if not real_user_id:
+            raise CheckinError("读取不到账号身份（realUserID），无法按官方形态签到")
+        self._user_ids[token] = real_user_id
+        return real_user_id
+
     def _signin(self, region: str, path: str, method: str, token: str) -> Any:
-        zone = urllib.parse.quote(timezone_id())
-        url = f"{MINIMAX_ACCOUNT_HOSTS[region]}{path}?timezone_id={zone}"
+        """一次官方 CLI 形态的签到网关请求（带客户端参数与归属签名）。
+
+        2026-12-18 实测：裸 Bearer + timezone_id 的领取会回 ``claim_result = 1``
+        却从不到账；换成官方形态后同一账号立刻到账、重复领取回 ``claim_result = 2``。
+        细节与逐字算法见 ``signin.py``。
+        """
+        user_id = self._real_user_id(region, token)
+        now_ms = _now_ms()
+        origin = MINIMAX_SIGNIN_HOSTS[region]
+        url, headers, body = signin_protocol.signed_signin_request(
+            origin,
+            path,
+            method,
+            token,
+            user_id=user_id,
+            now_ms=now_ms,
+            timezone_offset=signin_protocol.timezone_offset_seconds(now_ms),
+            region="cn" if region == "cn" else "en",
+        )
         status, payload = _http(
             url,
             method=method,
-            headers={"authorization": f"Bearer {token}", "accept": "application/json"},
-            json_body={} if method == "POST" else None,
+            headers=headers,
+            json_body=body,
         )
         if status != 200 or not isinstance(payload, dict):
             raise CheckinError(f"签到接口返回 HTTP {status}")

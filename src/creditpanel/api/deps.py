@@ -131,7 +131,14 @@ def provider_snapshot(name: str, *, force: bool = False) -> dict[str, Any]:
 
     一个账号失败只影响它自己那一份：每个账号有各自的凭证、各自的上游、各自的
     失败方式，一个被吊销的令牌没有任何理由让别的账号也显示不出来。
+
+    与 WorkBuddy 首屏同一个启动竞态：启动器在后台替所有账号领签到，页面同时
+    打开，首屏的 /api/minimax、/api/trae 若跑在领取前面，会画出领取之前的
+    绿色「签到」按钮。所以非强制刷新先等启动领取落定；refresh=true 是「现在就
+    去问」，不被挡（与 /api/checkin 同语义）。
     """
+    if not force:
+        wait_for_startup_claim()
 
     def load(key: str) -> dict[str, Any]:
         disk = _account_disk_cache.get(key)
