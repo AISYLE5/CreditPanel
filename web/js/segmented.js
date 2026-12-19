@@ -1,123 +1,95 @@
-/**
- * 可拖动的分段控件滑块 —— 两组胶囊（provider tab / WorkBuddy 账号）共用。
- *
- * 滑块是实色的 --panel（没有毛玻璃、没有 backdrop-filter），只做两件事：
- *   1. 选中项变化时平滑滑过去；
- *   2. 按住滑块拖到另一段，松手即切换（指针/触摸都支持）。
- * 点击某一段切换仍由各自的 click 处理，本模块只接管"拖"这一段手势。
- */
-
-const THUMB = 'tab-thumb';
-
-/** 容器里的分段按钮，按 DOM 顺序。 */
-function segs(c) {
-  return Array.from(c.querySelectorAll('.tab[data-tab], .tab[data-id]'));
+/** 平台和账号共用同一个可拖动的选中胶囊。 */
+function segments(container) {
+  return Array.from(container.querySelectorAll('.tab[data-tab], .tab[data-id]'));
 }
 
-/**
- * 把滑块移到当前选中段的位置。
- * animate=false 用于拖动/尺寸变化时即时跟手，不走过渡。
- */
-export function positionThumb(c, animate = true) {
-  if (!c) return;
-  const items = segs(c);
-  const active = items.find((b) => b.getAttribute('aria-selected') === 'true');
-  let thumb = c.querySelector('.' + THUMB);
-  if (!items.length || !active) {
-    if (thumb) thumb.style.opacity = '0';
-    return;
-  }
+function place(thumb, left, width) {
+  thumb.style.width = width + 'px';
+  thumb.style.transform = 'translateX(' + left + 'px)';
+}
+
+export function positionThumb(container, animate = true) {
+  if (!container || container.classList.contains('dragging')) return;
+  const active = container.querySelector('.tab[aria-selected="true"]');
+  if (!active || !active.offsetWidth) return;
+  let thumb = container.querySelector('.tab-thumb');
   if (!thumb) {
     thumb = document.createElement('span');
-    thumb.className = THUMB;
+    thumb.className = 'tab-thumb';
     thumb.setAttribute('aria-hidden', 'true');
-    c.appendChild(thumb);
+    container.appendChild(thumb);
   }
-  thumb.style.opacity = '1';
-  thumb.style.transition = animate
-    ? 'transform var(--ds-dur) var(--ds-ease), width var(--ds-dur) var(--ds-ease)'
-    : 'none';
-  thumb.style.width = active.offsetWidth + 'px';
-  thumb.style.transform = 'translateX(' + active.offsetLeft + 'px)';
+  thumb.style.transition = animate ? '' : 'none';
+  place(thumb, active.offsetLeft, active.offsetWidth);
 }
 
-/** 把 x 限制在首尾两段的范围内（x 是滑块左边缘）。 */
-function clampX(c, thumb, x) {
-  const items = segs(c);
-  if (!items.length) return x;
-  const first = items[0];
-  const last = items[items.length - 1];
-  const min = first.offsetLeft;
-  const max = last.offsetLeft + last.offsetWidth - (thumb ? thumb.offsetWidth : 0);
-  return Math.max(min, Math.min(max, x));
-}
-
-/**
- * 绑定拖动。只在指针按在滑块上时才起拖，点别的段仍是普通 click。
- * 监听委托在容器上，所以账号胶囊 renderPool() 重建按钮后依然有效。
- */
-export function enableDrag(c, onSelect) {
-  if (!c || c.dataset.dragBound) return;
-  c.dataset.dragBound = '1';
-  let dragging = false;
-  let moved = false;
-  let thumb = null;
-  let originX = 0;
-  let grabOffset = 0; // 抓取点相对滑块左边缘的距离，拖动时保持不变
-
-  const xOf = (ev) => ev.clientX - c.getBoundingClientRect().left;
-
-  c.addEventListener('pointerdown', (ev) => {
-    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-    thumb = c.querySelector('.' + THUMB);
-    if (!thumb) return;
-    // 滑块在文字下面，指针按不到它本身；改为从当前选中段起拖。
-    const active = segs(c).find((b) => b.getAttribute('aria-selected') === 'true');
-    if (!active || !ev.target.closest('.tab') || ev.target !== active) return;
-    dragging = true;
-    moved = false;
-    originX = xOf(ev);
-    // 抓取点与滑块左边缘的相对偏移，拖动时保持不变，避免跳半格。
-    // 滑块是用 transform 定位的，offsetLeft 恒为 0，必须读 transform 里
-    // 的 translateX；否则从右往左拖时偏移会变成一整个容器的宽度，滑块被
-    // 钳死在最左边（曾导致 MiniMax→Trae 错跳到 WorkBuddy）。
-    const m = thumb.style.transform.match(/translateX\(([-\d.]+)px\)/);
-    const thumbLeft = m ? parseFloat(m[1]) : 0;
-    grabOffset = originX - thumbLeft;
-    // 捕获到容器上（滑块在文字下面，无法捕获指针）。
-    try { c.setPointerCapture(ev.pointerId); } catch { /* not capturable */ }
-  });
-
-  c.addEventListener('pointermove', (ev) => {
-    if (!dragging || !thumb) return;
-    const x = xOf(ev);
-    if (Math.abs(x - originX) > 3) moved = true;
-    thumb.style.transition = 'none';
-    thumb.style.transform = 'translateX(' + clampX(c, thumb, x - grabOffset) + 'px)';
-  });
-
-  const end = (ev) => {
-    if (!dragging) return;
-    dragging = false;
-    try { c.releasePointerCapture(ev.pointerId); } catch { /* pointer gone */ }
-    if (moved && thumb) {
-      const m = thumb.style.transform.match(/translateX\(([-\d.]+)px\)/);
-      const center = (m ? parseFloat(m[1]) : 0) + thumb.offsetWidth / 2;
-      let best = null;
-      let bestD = Infinity;
-      for (const b of segs(c)) {
-        const d = Math.abs(b.offsetLeft + b.offsetWidth / 2 - center);
-        if (d < bestD) { bestD = d; best = b; }
-      }
-      const id = best && (best.dataset.id || best.dataset.tab);
-      if (id) onSelect(id);
+// 在两个按钮中心之间插值，拖过长短不同的标签时保持两端连续。
+function follow(thumb, items, x) {
+  const center = (b) => b.offsetLeft + b.offsetWidth / 2;
+  let prev = items[0];
+  for (const next of items.slice(1)) {
+    if (x <= center(next)) {
+      const t = Math.max(0, (x - center(prev)) / (center(next) - center(prev)));
+      place(thumb, prev.offsetLeft + t * (next.offsetLeft - prev.offsetLeft),
+        prev.offsetWidth + t * (next.offsetWidth - prev.offsetWidth));
+      return t < 0.5 ? prev : next;
     }
-    positionThumb(c, true);
-  };
-  c.addEventListener('pointerup', end);
-  c.addEventListener('pointercancel', end);
+    prev = next;
+  }
+  place(thumb, prev.offsetLeft, prev.offsetWidth);
+  return prev;
+}
+
+export function enableDrag(container, onSelect) {
+  if (!container || container.dataset.dragBound) return;
+  container.dataset.dragBound = '1';
+  let drag = null;
+
+  container.addEventListener('pointerdown', (ev) => {
+    if (drag || !ev.isPrimary || ev.button !== 0) return;
+    if (!ev.target.closest('.tab[aria-selected="true"]')) return;
+    const thumb = container.querySelector('.tab-thumb');
+    if (!thumb) return;
+    const rect = thumb.getBoundingClientRect();
+    drag = {
+      id: ev.pointerId, start: ev.clientX, thumb,
+      offset: ev.clientX - rect.left - rect.width / 2,
+    };
+    container.setPointerCapture(ev.pointerId);
+    container.classList.add('pressed');
+  });
+
+  container.addEventListener('pointermove', (ev) => {
+    if (!drag || drag.id !== ev.pointerId) return;
+    if (!drag.target && Math.abs(ev.clientX - drag.start) <= 3) return;
+    const items = segments(container);
+    if (!items.length || !drag.thumb.isConnected) return;
+    container.classList.add('dragging');
+    const x = ev.clientX - container.getBoundingClientRect().left - drag.offset;
+    const target = follow(drag.thumb, items, x);
+    if (target !== drag.target) {
+      drag.target?.classList.remove('preview');
+      target.classList.add('preview');
+      drag.target = target;
+    }
+  });
+
+  function finish(ev) {
+    if (!drag || drag.id !== ev.pointerId) return;
+    const { target } = drag;
+    drag = null;
+    container.classList.remove('pressed', 'dragging');
+    target?.classList.remove('preview');
+    if (ev.type === 'pointerup' && target && container.contains(target)) {
+      onSelect(target.dataset.id || target.dataset.tab);
+    }
+    positionThumb(container);
+  }
+  container.addEventListener('pointerup', finish);
+  container.addEventListener('pointercancel', finish);
+  container.addEventListener('lostpointercapture', finish);
 
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(() => positionThumb(c, false)).observe(c);
+    new ResizeObserver(() => positionThumb(container, false)).observe(container);
   }
 }
