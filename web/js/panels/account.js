@@ -12,7 +12,7 @@
  */
 
 import {
-  $, escapeHtml, fmtNum, fmtInt, fmtTokens, showToast, setBusy, stampNow, grainFor,
+  $, escapeHtml, fmtNum, fmtInt, fmtTokens, setBusy, stampNow, grainFor,
 } from '../format.js';
 import {
   packRow, splitPacks, packsNote, packsSummary, packsEmpty, PACKS_ALL_DEAD, PACK_COLUMNS,
@@ -104,15 +104,11 @@ export function initAccountPanels() {
   }
 }
 
-// The account snapshots, keyed by provider. Filled by loadAccounts(); read by
-// the render and picker paths. `loaded` means "both providers have been asked",
-// not "both succeeded": `failed` carries a transport-level failure, while a
-// per-provider credential problem arrives as that provider's own state.
+// 每个账号的快照独立更新。所有请求都已结束时，loaded 才为 true。
 
 export const accountState = {
   providers: {},
   loaded: false,
-  failed: null,
   stamps: {},
 };
 
@@ -204,12 +200,6 @@ export function renderAccount(provider, providerState) {
 
   renderAcctTable(provider, balance);
 
-  // The chart draws grants, so it depends on the balance half only.
-  const chart = accountCharts[provider];
-  if (chart) {
-    chart.setData(providerState ? providerState.series : emptySeries());
-  }
-
   const checkinCard = accountCheckins[provider];
   if (checkinCard) {
     // `active` is not a field these snapshots carry: the account panels show
@@ -265,7 +255,6 @@ export function rechartAccount(provider, startStr, endStr) {
   const series = provider === 'minimax' && balance && balance.usage
     ? usageSeries(balance.usage, startStr, endStr)
     : grantsSeries(currentGrants(provider), startStr, endStr, grainFor(startStr, endStr));
-  if (entry) entry.series = series;
   const chart = accountCharts[provider];
   if (chart) chart.setData(series);
 }
@@ -378,78 +367,48 @@ export function applyAccount(provider, providerState) {
   if (picker && earliest) picker.setEarliest(earliest);
 
   // Keep whatever range the user picked; re-bucket it against the new data.
-  if (picker) {
-    const [start, end] = picker.range;
-    rechartAccount(provider, start, end);
+  if (picker && providerState) {
+    rechartAccount(provider, ...picker.range);
+  } else {
+    accountCharts[provider]?.setData(emptySeries());
   }
 
   renderAccount(provider, providerState);
-  accountState.loaded = true;
   accountState.stamps[provider] = stampNow();
   if (currentTab() === provider) requestStampRefresh();
 }
 
 
-// 在途的普通加载。预热与首次切换可能同时触发，复用同一个请求而不是打两次
-// 上游——各账号的往返要 ~1s，重复请求只会让面板两次重绘互相打架。
+// 预热与切换标签共用当前请求。手动刷新启动新一轮后，旧响应不能覆盖新数据。
 let inFlight = null;
 
 export function loadAccounts({ force = false } = {}) {
   if (!force && inFlight) return inFlight;
-  const job = loadAccountsNow({ force });
-  if (!force) {
-    inFlight = job;
-    job.finally(() => { if (inFlight === job) inFlight = null; });
-  }
-  return job;
-}
-
-async function loadAccountsNow({ force = false } = {}) {
-  const targets = ACCOUNT_PROVIDERS;
-  setBusy(true);
-  for (const provider of targets) {
-    // Skeleton: say what is happening rather than leaving the last numbers up
-    // as if they were current.
-    if (!accountState.loaded) {
+  if (!inFlight) setBusy(true);
+  if (!inFlight && !accountState.loaded) {
+    for (const provider of ACCOUNT_PROVIDERS) {
       for (const id of Object.values(ACCOUNTS[provider].cards)) $(id).textContent = '…';
     }
   }
-  try {
-    // 每个上游有自己的路由，所以逐个取；它们互不依赖，并行发。
-    // 一个挂了只影响它自己那一份：其他上游照样出数。
-    const results = await Promise.all(targets.map(async (provider) => {
-      try {
-        const data = await getJSON(`/api/${provider}${force ? '?refresh=true' : ''}`);
-        return [provider, data];
-      } catch (err) {
-        return [provider, null];
-      }
-    }));
-    const byName = new Map(results);
-    for (const provider of targets) applyAccount(provider, byName.get(provider) || null);
-  } catch (err) {
-    // A third-party failure must not paint an error over the WorkBuddy tab.
-    // `failed` is only a transport-level marker: it stops the lazy loader from
-    // retrying on every tab switch (which would hammer a dead port), while the
-    // 刷新 button still retries deliberately.
-    accountState.failed = err.message;
-    for (const provider of targets) {
-      applyAccount(provider, {
-        provider,
-        label: ACCOUNTS[provider].label,
-        state: 'error',
-        ok: false,
-        message: `读取失败：${err.message}`,
-        claimable: false,
-        balance: null,
-        balanceError: err.message,
-      });
+  const job = Promise.all(ACCOUNT_PROVIDERS.map(async (provider) => {
+    const url = `/api/${provider}${force ? '?refresh=true' : ''}`;
+    const data = await getJSON(url).catch(() => null);
+    if (inFlight !== job) return;
+    try {
+      applyAccount(provider, data);
+    } catch (err) {
+      // 单个上游的数据格式异常时，其他账号仍能独立完成渲染。
+      console.error(`渲染 ${provider} 失败`, err);
+      applyAccount(provider, null);
     }
-  } finally {
-    // A deliberate load (the 刷新 button passes force) clears the marker, so the
-    // automatic first-visit load can try again once the service is back.
-    if (force) accountState.failed = null;
-    setBusy(false);
-  }
+  })).finally(() => {
+    if (inFlight === job) {
+      accountState.loaded = true;
+      inFlight = null;
+      setBusy(false);
+    }
+  });
+  inFlight = job;
+  return job;
 }
 

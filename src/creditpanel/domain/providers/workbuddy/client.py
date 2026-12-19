@@ -21,11 +21,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 from creditpanel.core import config
+from creditpanel.core.cache import CachedValue
 from creditpanel.core.daycache import DiskDayCache
 from creditpanel.core.errors import WorkBuddyError
 from creditpanel.core.http import backoff_seconds, pacer_for, retry_after_seconds
@@ -77,6 +79,9 @@ def _earliest_from_meta(stored: Any) -> date | None:
         return None
 
 
+_DayChunk = tuple[list[dict[str, Any]], int]
+
+
 class BillingClient:
     """WorkBuddy 计费接口的线程安全客户端。
 
@@ -101,10 +106,11 @@ class BillingClient:
         # Response cache keyed by (start, end). Upstream data only moves when a
         # request is made, so re-running a query within a few seconds is waste;
         # a stored wider window also serves narrower queries (see _cache_get).
-        self._usage_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
-        self._day_cache: dict[str, tuple[list[dict[str, Any]], int, float]] = {}
-        self._credits_cache: tuple[float, dict[str, Any]] | None = None
-        self._checkin_cache: tuple[float, dict[str, Any]] | None = None
+        self._usage_cache: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._usage_generation = 0
+        self._day_cache: OrderedDict[date, _DayChunk] = OrderedDict()
+        self._credits_cache = CachedValue[dict[str, Any]]()
+        self._checkin_cache = CachedValue[dict[str, Any]]()
         # Oldest day with usage; only ever moves earlier, so no TTL is needed.
         self._earliest_day: Any = _UNSET
         self._cache_lock = threading.Lock()
@@ -438,10 +444,9 @@ class BillingClient:
         live streak while it was really the longest historical run (and 0
         whenever the upstream sent no dates), so it is gone from the panel.
         """
-        cached = self._checkin_cache
-        if cached and (time.time() - cached[0]) < config.CHECKIN_TTL_SECONDS:
-            return cached[1]
+        return self._checkin_cache.get(self._fetch_checkin, ttl=config.CHECKIN_TTL_SECONDS)
 
+    def _fetch_checkin(self) -> dict[str, Any]:
         data = self._post(CHECKIN_STATUS_ROUTE, {})
         d = data.get("data") or {}
 
@@ -454,7 +459,7 @@ class BillingClient:
         # Only the fields the panel actually renders are surfaced; the upstream
         # payload carries a dozen more (theme, season, streak bonuses, button
         # copy) that nothing consumes.
-        result = {
+        return {
             "active": bool(d.get("active")),
             "todayCheckedIn": bool(d.get("today_checked_in")),
             # Trust the server's flag, but fall back to the date list so a stale
@@ -471,9 +476,6 @@ class BillingClient:
             "endTime": d.get("end_time") or None,
             "activityName": d.get("activity_name") or None,
         }
-        with self._cache_lock:
-            self._checkin_cache = (time.time(), result)
-        return result
 
     def claim_checkin(self) -> dict[str, Any]:
         """Claim today's check-in credits.
@@ -542,9 +544,9 @@ class BillingClient:
 
     def credits(self) -> dict[str, Any]:
         """Remaining credits per package, with expiry."""
-        if self._credits_cache and (time.time() - self._credits_cache[0]) < config.CREDITS_TTL_SECONDS:
-            return self._credits_cache[1]
+        return self._credits_cache.get(self._fetch_credits, ttl=config.CREDITS_TTL_SECONDS)
 
+    def _fetch_credits(self) -> dict[str, Any]:
         data = self._post(
             RESOURCE_ROUTE,
             {
@@ -603,13 +605,10 @@ class BillingClient:
             )
 
         items.sort(key=lambda x: (x["remain"] <= 0, x["expireAt"] or "9999-12-31"))
-        result = {
+        return {
             "remain": round(sum(i["remain"] for i in items), 4),
             "items": items,
         }
-        with self._cache_lock:
-            self._credits_cache = (time.time(), result)
-        return result
 
     def usage(self, start: date, end: date) -> dict[str, Any]:
         """All usage records in [start, end].
@@ -645,6 +644,8 @@ class BillingClient:
             raise WorkBuddyError(f"查询区间最长 {MAX_QUERY_DAYS} 天，当前 {span} 天")
 
         key = (start.isoformat(), end.isoformat())
+        with self._cache_lock:
+            generation = self._usage_generation
         cached = self._cache_get(key)
         if cached is not None:
             return cached
@@ -660,10 +661,8 @@ class BillingClient:
         # still needs. Reading first makes a range longer than the cache bound
         # correct by construction instead of silently short.
         today = date.today()
-        resolved: dict[date, tuple[list[dict[str, Any]], int] | None] = {
-            d: self._day_cache_get(d) for d in days
-        }
-        todo = [d for d in days if d >= today or resolved[d] is None]
+        resolved = self._cached_days([d for d in days if d < today])
+        todo = [d for d in days if d not in resolved]
         truncated: set[date] = set()
         if todo:
             fetched, truncated = self._fetch_windows(todo)
@@ -710,7 +709,7 @@ class BillingClient:
             # about: every wider window was split until it fit.
             "truncatedDays": [d.isoformat() for d in sorted(truncated)],
         }
-        self._cache_put(key, result)
+        self._cache_put(key, result, generation)
         return result
 
     def _disk_day_cache(self) -> Any:
@@ -744,25 +743,34 @@ class BillingClient:
         except Exception:  # noqa: BLE001 - 预热失败绝不能挡住启动
             pass
 
-    def _day_cache_get(self, day: date) -> tuple[list[dict[str, Any]], int] | None:
-        key = day.isoformat()
+    def _cached_days(self, days: list[date]) -> dict[date, _DayChunk]:
+        """先保留整个区间的内存命中，再补读磁盘，避免回填时挤掉后面要用的天。"""
         with self._cache_lock:
-            hit = self._day_cache.get(key)
-        if hit is not None:
-            return (hit[0], hit[1])
-        # 内存没有就看磁盘：历史日跨进程复用，冷启动才不用重拉整个区间。
+            hits = {d: self._day_cache[d] for d in days if d in self._day_cache}
+        if len(hits) == len(days):
+            return hits
         disk = self._disk_day_cache()
         if disk:
-            cached = disk.get(key)
-            if cached is not None:
-                with self._cache_lock:
-                    self._day_cache[key] = (cached[0], cached[1], time.time())
-                return cached
-        return None
+            restored = {}
+            for day in days:
+                if day not in hits:
+                    chunk = disk.get(day.isoformat())
+                    if chunk is not None:
+                        restored[day] = chunk
+            self._remember_days(restored)
+            hits.update(restored)
+        return hits
 
-    def _day_cache_put_many(
-        self, chunks: dict[date, tuple[list[dict[str, Any]], int]]
-    ) -> None:
+    def _remember_days(self, chunks: dict[date, _DayChunk]) -> None:
+        """磁盘回填与上游取数共用容量限制，按写入顺序淘汰。"""
+        with self._cache_lock:
+            for day, chunk in chunks.items():
+                self._day_cache[day] = chunk
+                self._day_cache.move_to_end(day)
+            while len(self._day_cache) > config.DAY_CACHE_ENTRIES:
+                self._day_cache.popitem(last=False)
+
+    def _day_cache_put_many(self, chunks: dict[date, _DayChunk]) -> None:
         """把整段区间的已完成日一次性放进内存与磁盘。
 
         调用方已经滤掉了今天（它还在增长，落盘会让明天的读数变旧），所以这里
@@ -770,19 +778,10 @@ class BillingClient:
         """
         if not chunks:
             return
-        stamp = time.time()
-        with self._cache_lock:
-            for day, chunk in chunks.items():
-                key = day.isoformat()
-                if len(self._day_cache) >= config.DAY_CACHE_ENTRIES:
-                    oldest = min(self._day_cache, key=lambda k: self._day_cache[k][2])
-                    self._day_cache.pop(oldest, None)
-                self._day_cache[key] = (chunk[0], chunk[1], stamp)
+        self._remember_days(chunks)
         disk = self._disk_day_cache()
         if disk:
-            disk.put_many(
-                {day.isoformat(): (chunk[0], chunk[1]) for day, chunk in chunks.items()}
-            )
+            disk.put_many({day.isoformat(): chunk for day, chunk in chunks.items()})
 
     def _fetch_window(self, start: date, end: date) -> tuple[list[dict[str, Any]], int]:
         """One upstream request for [start, end], returning (rows, total).
@@ -817,7 +816,7 @@ class BillingClient:
 
     def _fetch_windows(
         self, days: list[date]
-    ) -> tuple[dict[date, tuple[list[dict[str, Any]], int]], set[date]]:
+    ) -> tuple[dict[date, _DayChunk], set[date]]:
         """Fetch exactly these days from upstream, a window at a time.
 
         Windows of USAGE_CHUNK_DAYS days are issued concurrently; one whose
@@ -953,7 +952,7 @@ class BillingClient:
 
     def _day_has_data(self, day: date) -> bool:
         """Single-day probe, reusing the day cache and tolerating failures."""
-        cached = self._day_cache_get(day)
+        cached = self._cached_days([day]).get(day)
         if cached is not None:
             return bool(cached[0])
         try:
@@ -967,35 +966,41 @@ class BillingClient:
 
     def _cache_get(self, key: tuple[str, str]) -> dict[str, Any] | None:
         """Serve a request from cache, reusing a wider stored window if one fits."""
-        now = time.time()
+        now = time.monotonic()
         start_s, end_s = key
         with self._cache_lock:
             exact = self._usage_cache.get(key)
             if exact and (now - exact[0]) < config.USAGE_TTL_SECONDS:
                 return exact[1]
 
-            # A still-fresh wider window contains this one; filter locally.
-            for (cs, ce), (ts, payload) in self._usage_cache.items():
+            # 优先选最近写入的覆盖区间。缓存按写入顺序排列，过期后不必继续找。
+            for (cs, ce), (ts, payload) in reversed(self._usage_cache.items()):
                 if (now - ts) >= config.USAGE_TTL_SECONDS:
-                    continue
+                    return None
                 if cs <= start_s and ce >= end_s:
-                    rows = [
-                        r
-                        for r in payload["records"]
-                        if start_s <= (r.get("requestTime") or "")[:10] <= end_s
-                    ]
-                    return {
-                        "records": rows,
-                        "truncatedDays": payload.get("truncatedDays", []),
-                    }
-        return None
+                    break
+            else:
+                return None
 
-    def _cache_put(self, key: tuple[str, str], payload: dict[str, Any]) -> None:
+        # 已发布的区间不会原地修改。锁外筛选，避免长区间阻塞其他请求。
+        return {
+            "records": [
+                r for r in payload["records"]
+                if start_s <= (r.get("requestTime") or "")[:10] <= end_s
+            ],
+            "truncatedDays": [
+                d for d in payload.get("truncatedDays", []) if start_s <= d <= end_s
+            ],
+        }
+
+    def _cache_put(self, key: tuple[str, str], payload: dict[str, Any], generation: int) -> None:
         with self._cache_lock:
-            if len(self._usage_cache) >= config.CACHE_ENTRIES:
-                oldest = min(self._usage_cache, key=lambda k: self._usage_cache[k][0])
-                self._usage_cache.pop(oldest, None)
-            self._usage_cache[key] = (time.time(), payload)
+            if generation != self._usage_generation:
+                return
+            self._usage_cache[key] = (time.monotonic(), payload)
+            self._usage_cache.move_to_end(key)
+            while len(self._usage_cache) > config.CACHE_ENTRIES:
+                self._usage_cache.popitem(last=False)
 
     def invalidate(self) -> None:
         """Drop cached responses so the next call refetches.
@@ -1006,9 +1011,10 @@ class BillingClient:
         re-download of the whole range.
         """
         with self._cache_lock:
+            self._usage_generation += 1
             self._usage_cache.clear()
-            self._credits_cache = None
-            self._checkin_cache = None
+        self._credits_cache.invalidate()
+        self._checkin_cache.invalidate()
 
     def daily(self, start: date, end: date, grain: str = "day") -> dict[str, Any]:
         """Aggregate usage into a chart series plus the model ranking."""

@@ -90,7 +90,7 @@ export function showTab(tab, { remember = true } = {}) {
   }
 
   // First visit pays for the snapshots; later visits reuse them.
-  if (tab !== 'wb' && !accountState.loaded && !accountState.failed) {
+  if (tab !== 'wb' && !accountState.loaded) {
     loadAccounts();
   }
 }

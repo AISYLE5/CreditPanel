@@ -81,8 +81,6 @@ def usage(
     不是用户能查多长的限制。`MAX_QUERY_DAYS` 只是防御性兜底。
     """
     client = deps.client_for(account)
-    if refresh:
-        client.invalidate()
     s = _parse_date(start, "start")
     e = _parse_date(end, "end")
     if e < s:
@@ -93,9 +91,9 @@ def usage(
             status_code=400,
             detail=f"查询区间最长 {MAX_QUERY_DAYS} 天，当前 {span} 天",
         )
-    result = client.daily(s, e, grain)
-    result["credits"] = _safe_credits(client)
-    return result
+    if refresh:
+        client.invalidate()
+    return _usage_with_extras(client, s, e, grain, include_checkin=False)
 
 
 @router.get("/overview")
@@ -109,23 +107,27 @@ def overview(
     client = deps.client_for(account)
     if refresh:
         client.invalidate()
-    # 签到态是顺带信息：等一会儿启动领取，别把「今日可领」当成最终答案发出去。
-    # 等不到就算了——前端自己那次 /api/checkin 会负责，这里的 null 不会覆盖它。
-    checkin_ready = deps.wait_for_startup_claim(config.STARTUP_CLAIM_SIDE_WAIT_SECONDS)
     end = date.today()
     start = end - timedelta(days=days - 1)
+    return _usage_with_extras(client, start, end, grain, include_checkin=True)
 
-    # 用量、余额、签到态是三次独立的上游调用，并发跑：页面等最慢的那个，
-    # 而不是它们的和。
-    with ThreadPoolExecutor(max_workers=3) as workers:
+
+def _usage_with_extras(
+    client: BillingClient, start: date, end: date, grain: str, *, include_checkin: bool,
+) -> dict:
+    # 用量与领取无关，可在首屏等待启动签到的同时取。余额仍等领取落定后再读。
+    with ThreadPoolExecutor(max_workers=2) as workers:
         usage_future = workers.submit(client.daily, start, end, grain)
-        # 余额与签到态是"顺带信息"：它们失败只该让字段为 null，
-        # 不能让首屏挂掉——用量本身已经拿到了。
-        credits_future = workers.submit(_safe_credits, client)
-        checkin_future = workers.submit(_safe_checkin, client)
+        if include_checkin and deps.wait_for_startup_claim(config.STARTUP_CLAIM_SIDE_WAIT_SECONDS):
+            checkin_future = workers.submit(_safe_checkin, client)
+        else:
+            # 超时后由前端独立的 /api/checkin 请求补齐，避免发出注定被丢弃的查询。
+            checkin_future = None
+        balance = _safe_credits(client)
         result = usage_future.result()
-        result["credits"] = credits_future.result()
-        result["checkin"] = checkin_future.result() if checkin_ready else None
+        result["credits"] = balance
+        if include_checkin:
+            result["checkin"] = checkin_future.result() if checkin_future else None
     return result
 
 

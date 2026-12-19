@@ -78,16 +78,14 @@ window.addEventListener('resize', () => {
     initTabs();
     initPool();
     wbPicker.init('30d');
+    // 其他账号不依赖 WorkBuddy 账号池。若初始标签已触发加载，这里会复用同一轮请求。
+    loadAccounts();
     // 账号池决定这一页在看谁，所以它必须落在任何 WorkBuddy 请求之前——
     // 否则首屏会先显示服务端的默认账号，然后当着用户的面换掉。
     await loadPool();
     loadHealth();
     loadCheckin();
     loadOverview(30);
-    // 预热其他账号：首屏停在 WorkBuddy 时就把它们的快照取回来，
-    // 等用户切过去时数据已在内存里，面板瞬间呈现，不再等 ~1s 的上游往返。
-    // 与上面的 WorkBuddy 请求并行，不阻塞首屏。
-    loadAccounts();
   } catch (err) {
     // 模块加载或首屏初始化失败时，说清楚原因，而不是留一张白页。
     showAlert(`面板初始化失败：${err.message}`);

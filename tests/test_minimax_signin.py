@@ -264,7 +264,9 @@ class TestStartupGateForProviderSnapshots(unittest.TestCase):
 
     def setUp(self):
         deps.finish_startup_claim()
+        self.enterContext(patch.object(deps, "_account_disk_cache", {}))
         deps.invalidate_accounts()
+        self.addCleanup(deps.accounts_cache.invalidate)
 
     def tearDown(self):
         deps.finish_startup_claim()

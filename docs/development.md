@@ -13,7 +13,7 @@ src/creditpanel/
 │   ├── config.py       面板的策略常量（TTL、超时、限流）
 │   ├── errors.py       错误层次
 │   ├── http.py         重试、退避、并发协调
-│   ├── cache.py        带世代计数的内存缓存
+│   ├── cache.py        可复用在途读取的内存缓存
 │   ├── daycache.py     跨进程的磁盘日缓存
 │   └── paths.py        路径解析（源码运行 vs 冻结运行）
 └── domain/providers/   各上游一个包，形状一致
@@ -94,10 +94,11 @@ docs/              本文档、API 参考
 ### 缓存模型
 
 分层缓存，作用域与失效条件各不相同：磁盘日缓存（跨进程，永久）、内存日缓存
-（进程内）、区间结果（短 TTL）、账号快照（短 TTL + 世代计数）。
+（进程内）、区间结果（短 TTL）、账号快照（内存和磁盘分别设定 TTL）。
 
-世代计数解决一个具体竞态：读请求取数期间发生了一次领取，写回去的就是领取之前的
-世界。世代号不一致就丢弃。
+`CachedValue` 为每次加载创建一个 `Future`。同一账号的同类读取可以等待同一个结果。
+领取会使旧请求失效，强制刷新会替换正在加载的请求。只有当前请求可以写回缓存。
+内存日缓存按写入顺序淘汰，磁盘回填和网络取数共用同一容量限制。
 
 错误只有一个基类 `UpstreamError`，子类只用来标记是哪个上游；路由层注册
 `UpstreamError → 502`，除此之外的失败一律降级成字段，不进 5xx。
@@ -127,9 +128,10 @@ docs/              本文档、API 参考
 全部 mock，**不触网**。
 
 ```bash
-python -m pytest                    # 全部
+python -m pytest                    # 全部 Python 测试
 python -m pytest tests/test_http.py  # 单个文件
 python -m pytest -k window           # 按名字筛
+node --test tests/account.test.mjs   # 账号面板并发加载测试，已用 Node.js 24 验证，无需安装 npm 包
 ```
 
 - 用标准库 `unittest` 写（`pytest` 负责跑），断言用 `self.assert*`

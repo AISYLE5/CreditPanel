@@ -92,9 +92,32 @@ class TestWorkBuddyRoutes(unittest.TestCase):
         self.assertIn("YYYY-MM-DD", resp.json()["detail"])
 
     def test_reversed_range_is_400(self):
-        with patch.object(deps, "client_for", return_value=_client()):
-            resp = self.api.get("/api/usage?start=2026-02-01&end=2026-01-01")
+        client = _client()
+        with patch.object(deps, "client_for", return_value=client):
+            resp = self.api.get("/api/usage?start=2026-02-01&end=2026-01-01&refresh=true")
         self.assertEqual(resp.status_code, 400)
+        self.assertNotIn("invalidate", client.calls)
+
+    def test_usage_reads_balance_in_parallel_without_checkin(self):
+        client = _client()
+        started = threading.Barrier(2, timeout=3)
+
+        def daily(*args):
+            started.wait()
+            return dict(client.daily_result)
+
+        def credits():
+            started.wait()
+            raise WorkBuddyError("余额不可用")
+
+        client.daily = daily
+        client.credits = credits
+        client.checkin = MagicMock()
+        with patch.object(deps, "client_for", return_value=client):
+            resp = self.api.get("/api/usage?start=2026-01-01&end=2026-01-02")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {**client.daily_result, "credits": None})
+        client.checkin.assert_not_called()
 
     def test_range_longer_than_limit_is_400(self):
         with patch.object(deps, "client_for", return_value=_client()):
@@ -180,7 +203,45 @@ class TestAccountRoutes(unittest.TestCase):
 
     def setUp(self):
         self.api = TestClient(app, raise_server_exceptions=False)
+        self.disk = {key: MagicMock() for key in ("minimax", "trae")}
+        for disk in self.disk.values():
+            disk.get.return_value = None
+        self.enterContext(patch.object(deps, "_account_disk_cache", self.disk))
         deps.invalidate_accounts()
+        self.addCleanup(deps.accounts_cache.invalidate)
+
+    def test_snapshot_and_refresh_only_load_requested_provider(self):
+        with patch.object(deps, "account_snapshot_loader", return_value={"provider": "trae"}) as load:
+            for query in ("", "?refresh=true"):
+                load.reset_mock()
+                resp = self.api.get("/api/trae" + query)
+                self.assertEqual(resp.status_code, 200)
+                load.assert_called_once_with("trae")
+        self.disk["minimax"].get.assert_not_called()
+        self.disk["trae"].get.assert_called_once()
+
+    def test_disk_hit_does_not_extend_disk_ttl(self):
+        disk = self.disk["trae"]
+        disk.get.return_value = {"provider": "trae", "balance": {"remain": 7}}
+        with patch.object(deps, "account_snapshot_loader") as load:
+            self.assertEqual(deps.provider_snapshot("trae"), disk.get.return_value)
+        load.assert_not_called()
+        disk.put.assert_not_called()
+
+    def test_claim_during_load_prevents_stale_disk_and_memory_writes(self):
+        old = {"state": "ready", "balance": {"remain": 1}}
+        new = {"state": "claimed", "balance": {"remain": 2}}
+
+        def before_claim(name):
+            deps.invalidate_accounts()
+            return old
+
+        with patch.object(deps, "account_snapshot_loader", side_effect=before_claim):
+            self.assertEqual(deps.provider_snapshot("trae"), old)
+        self.disk["trae"].put.assert_not_called()
+        with patch.object(deps, "account_snapshot_loader", return_value=new):
+            self.assertEqual(deps.provider_snapshot("trae"), new)
+        self.disk["trae"].put.assert_called_once_with(new)
 
     def test_each_provider_has_its_own_route(self):
         payload = {"provider": "x", "state": "ready", "balance": None, "balanceError": None}
@@ -261,6 +322,7 @@ class TestStartupClaimGate(unittest.TestCase):
     def test_overview_drops_checkin_instead_of_waiting_forever(self):
         """首屏的签到态只是顺带信息：等不到就发 null，让前端自己那次请求说了算。"""
         client = _client()
+        client.checkin = MagicMock(return_value=client.checkin_result)
         deps.startup_claiming()
         try:
             with patch.object(deps, "client_for", return_value=client), \
@@ -270,6 +332,7 @@ class TestStartupClaimGate(unittest.TestCase):
             deps.finish_startup_claim()
         self.assertEqual(resp.status_code, 200)
         self.assertIsNone(resp.json()["checkin"])
+        client.checkin.assert_not_called()
 
 
 if __name__ == "__main__":

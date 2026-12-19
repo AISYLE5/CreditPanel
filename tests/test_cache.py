@@ -1,18 +1,80 @@
-"""缓存的世代计数语义。
-
-世代计数那几条是最容易被"顺手简化"掉的：没有它，一次在领取之前发出的读请求
-会把领取之前的状态写进缓存，页面在 TTL 内一直显示"待领取"，而按钮点下去
-必然失败。
-"""
+"""缓存复用与失效。领取前发出的读请求不能把旧状态写回缓存。"""
 
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock, patch
 
-from creditpanel.core.cache import GenerationCache
+from creditpanel.core.cache import CachedValue, GenerationCache
 from creditpanel.core.daycache import DiskDayCache
+from creditpanel.domain.providers.workbuddy import BillingClient
+
+
+class TestCachedValue(unittest.TestCase):
+    def test_concurrent_reads_share_the_same_request(self):
+        waiting = threading.Event()
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                waiting.set()
+                return super().result(timeout=3)
+
+        def load():
+            self.assertTrue(waiting.wait(3))
+            return "ok"
+
+        cache = CachedValue()
+        loader = Mock(side_effect=load)
+        with patch("creditpanel.core.cache.Future", ObservedFuture), ThreadPoolExecutor(2) as pool:
+            tasks = [pool.submit(cache.get, loader, ttl=10) for _ in range(2)]
+            self.assertEqual([task.result(timeout=4) for task in tasks], ["ok", "ok"])
+        loader.assert_called_once()
+
+    def test_force_supersedes_older_request(self):
+        cache = CachedValue()
+        saved = []
+
+        def load():
+            cache.get(lambda: "new", ttl=10, force=True, on_store=saved.append)
+            return "old"
+
+        self.assertEqual(cache.get(load, ttl=10, on_store=saved.append), "old")
+        self.assertEqual(cache.get(self.fail, ttl=10), "new")
+        self.assertEqual(saved, ["new"])
+
+    def test_failure_allows_retry_and_ttl_expires(self):
+        cache = CachedValue()
+        loader = Mock(side_effect=[ValueError("失败"), 1, 2])
+        with self.assertRaises(ValueError):
+            cache.get(loader, ttl=10)
+        with patch("creditpanel.core.cache.time.monotonic", return_value=100) as now:
+            self.assertEqual(cache.get(loader, ttl=10), 1)
+            now.return_value = 109
+            self.assertEqual(cache.get(loader, ttl=10), 1)
+            now.return_value = 110
+            self.assertEqual(cache.get(loader, ttl=10), 2)
+
+    def test_workbuddy_claim_invalidates_balance_and_pending_status(self):
+        client = BillingClient(credential_provider=Mock())
+
+        def status():
+            client.claim_checkin()
+            return {"claimable": True}
+
+        with patch.object(client, "_post_raw", return_value=(200, {"code": 0})) as claim, \
+             patch.object(client, "_fetch_credits", side_effect=[{"remain": 1}, {"remain": 2}]), \
+             patch.object(client, "_fetch_checkin", side_effect=status) as checkin:
+            self.assertEqual(client.credits()["remain"], 1)
+            self.assertTrue(client.checkin()["claimable"])
+            checkin.side_effect = None
+            checkin.return_value = {"claimable": False}
+            self.assertFalse(client.checkin()["claimable"])
+            self.assertEqual(client.credits()["remain"], 2)
+        claim.assert_called_once()
 
 
 class TestGenerationCache(unittest.TestCase):

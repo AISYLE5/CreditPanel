@@ -23,7 +23,7 @@ from creditpanel.domain.providers.workbuddy import BillingClient, pool
 wb_pool = pool.Pool(discovery_ttl=config.POOL_DISCOVERY_TTL_SECONDS)
 
 # 各账号的快照缓存。按 provider 独立过期：一个坏掉的不能把健康的那个也
-# 拖回去重新问一遍。世代计数由 GenerationCache 负责。
+# 拖回去重新问一遍。GenerationCache 负责隔离刷新前后的请求。
 accounts_cache = GenerationCache(ttl=config.ACCOUNTS_TTL_SECONDS, keys=list(providers.GRANT_PROVIDERS))
 
 # 各账号快照的磁盘缓存：内存缓存活不过重启，这一层让重启后首屏不必再等
@@ -104,9 +104,12 @@ def invalidate_accounts() -> None:
     启动器在上行路径上领完签到后会调它，领取路由自己也会调：两者都改变了
     快照会说的话，否则面板会继续显示领取之前的状态。
     """
-    accounts_cache.invalidate()
-    for disk in _account_disk_cache.values():
-        disk.clear()
+    def clear_disk(key: str) -> None:
+        disk = _account_disk_cache.get(key)
+        if disk is not None:
+            disk.clear()
+
+    accounts_cache.invalidate(clear_disk)
 
 
 def account_snapshot_loader(name: str) -> dict[str, Any]:
@@ -140,25 +143,22 @@ def provider_snapshot(name: str, *, force: bool = False) -> dict[str, Any]:
     if not force:
         wait_for_startup_claim()
 
+    disk = _account_disk_cache.get(name)
+
     def load(key: str) -> dict[str, Any]:
-        disk = _account_disk_cache.get(key)
-        # 磁盘缓存优先：重启后的首屏不必再等上游。force 时跳过它，
-        # 与"刷新按钮就是要拿最新数据"的语义一致。
-        if not force and disk:
-            cached = disk.get()
-            if cached is not None:
-                return cached
         try:
-            payload = account_snapshot_loader(key)
+            return account_snapshot_loader(key)
         except Exception as exc:  # noqa: BLE001 - 这条路由绝不 500
             return _fallback_snapshot(key, f"意外错误：{exc}")
-        # 只缓存成功拿到的快照：一份全是错误字段的结果没有复用价值。
+
+    def persist(payload: dict[str, Any]) -> None:
         if disk and payload.get("balance") is not None:
             disk.put(payload)
-        return payload
 
-    cached = accounts_cache.snapshot(load, force=force)
-    return cached.get(name) or _fallback_snapshot(name, "快照缺失")
+    cached = accounts_cache.get(
+        name, load, force=force, restore=disk.get if disk else None, on_store=persist,
+    )
+    return cached or _fallback_snapshot(name, "快照缺失")
 
 
 def claim_provider(name: str) -> dict[str, Any]:

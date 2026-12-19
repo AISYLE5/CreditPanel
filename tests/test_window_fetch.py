@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 import unittest
 from datetime import date, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from creditpanel.core import config, http
 from creditpanel.domain.providers.workbuddy.client import BillingClient
@@ -129,6 +129,46 @@ class TestWindowFetch(unittest.TestCase):
         ids = [r["requestId"] for r in result["records"]]
         self.assertEqual(len(ids), len(set(ids)), "同一 requestId 不能算两次")
         self.assertEqual(set(ids), {"a", "b", "shared"})
+
+    def test_disk_backfill_is_bounded_without_losing_later_memory_hits(self):
+        days = [date(2024, 1, n) for n in range(1, 6)]
+        disk = Mock()
+        stored = {d.isoformat(): ([_row(d)], 1) for d in days[:3]}
+        disk.get.side_effect = stored.get
+        with patch.object(config, "DAY_CACHE_ENTRIES", 2), \
+             patch.object(self.client, "_disk_day_cache", return_value=disk), \
+             patch.object(self.client, "_fetch_windows") as fetch:
+            self.client._day_cache_put_many({d: ([_row(d)], 1) for d in days[3:]})
+            result = self.client.usage(days[0], days[-1])
+        fetch.assert_not_called()
+        self.assertEqual(disk.get.call_count, 3)
+        self.assertEqual(len(self.client._day_cache), 2)
+        self.assertEqual(result["records"], [_row(d) for d in reversed(days)])
+
+    def test_narrower_range_filters_truncation_warnings_too(self):
+        first, middle, last = [date(2024, 1, n) for n in (1, 2, 3)]
+        chunks = {day: ([_row(day)], 1) for day in (first, middle, last)}
+        with patch.object(self.client, "_disk_day_cache", return_value=False), \
+             patch.object(self.client, "_fetch_windows", return_value=(chunks, {first, last})) as fetch:
+            self.client.usage(first, last)
+            subset = self.client.usage(middle, last)
+        fetch.assert_called_once()
+        self.assertEqual(subset["records"], [_row(last), _row(middle)])
+        self.assertEqual(subset["truncatedDays"], [last.isoformat()])
+
+    def test_refresh_during_usage_does_not_restore_stale_range(self):
+        today = date.today()
+
+        def fetch(days):
+            self.client.invalidate()
+            return {today: ([], 0)}, set()
+
+        with patch.object(self.client, "_fetch_windows", side_effect=fetch) as windows, \
+             patch.object(self.client, "_disk_day_cache") as disk:
+            self.client.usage(today, today)
+            self.client.usage(today, today)
+        self.assertEqual(windows.call_count, 2)
+        disk.assert_not_called()
 
 
 if __name__ == "__main__":
