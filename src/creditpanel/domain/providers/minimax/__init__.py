@@ -55,8 +55,8 @@ from . import signin as signin_protocol
 # MiniMax Code
 # ---------------------------------------------------------------------------
 
-MINIMAX_SIGNIN_STATUS = "/minimax-cloud/api/v1/signin/status"
-MINIMAX_SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
+MINIMAX_SIGNIN_STATUS = signin_protocol.MINIMAX_SIGNIN_STATUS_PATH
+MINIMAX_SIGNIN_CLAIM = signin_protocol.MINIMAX_SIGNIN_CLAIM_PATH
 MINIMAX_MEMBERSHIP_PATH = "/matrix/api/v1/commerce/get_membership_info"
 MINIMAX_CREDIT_DETAILS_PATH = "/minimax-cloud/api/v1/credit/details"
 MINIMAX_TOKEN_PATH = "/oauth2/token"
@@ -355,6 +355,8 @@ class MiniMaxCheckin:
             now_ms=now_ms,
             timezone_offset=signin_protocol.timezone_offset_seconds(now_ms),
             region="cn" if region == "cn" else "en",
+            product_id=region,
+            timezone_id="Asia/Shanghai" if region == "cn" else "UTC",
         )
         status, payload = _http(
             url,
@@ -457,8 +459,9 @@ class MiniMaxCheckin:
 
         try:
             document = self._token()
+            region = result.extra.get("region") or self._region_of(document)
             data = self._signin(
-                result.extra.get("region") or self._region_of(document),
+                region,
                 MINIMAX_SIGNIN_CLAIM,
                 "POST",
                 document["accessToken"],
@@ -472,17 +475,30 @@ class MiniMaxCheckin:
         claim_result = data.get("claim_result") if isinstance(data, dict) else None
         points = data.get("points") if isinstance(data, dict) else None
 
-        if claim_result == CLAIM_CREDITED:
+        submitted = (
+            claim_result == CLAIM_CREDITED
+            or (claim_result is None and isinstance(points, (int, float)))
+        )
+        if submitted:
+            # 领取回执会撒谎：网关曾对 mcode 形状返回 claim_result=1 / points=400，
+            # 但 signin/status 依旧「今天可领」、余额不动。只有复核状态真的变成
+            # 已签到，才算领到；否则报失败，别把假成功写进插件状态或面板按钮。
+            verified = self._claimed_today(region, document["accessToken"])
+            if verified is False:
+                result.state = "error"
+                result.ok = False
+                result.message = "签到接口返回成功但积分未到账，请稍后重试"
+                return result
+            if verified is None:
+                result.state = "error"
+                result.ok = False
+                result.message = "签到已提交，但无法复核到账状态，请刷新后再试"
+                return result
             result.state = "claimed"
             result.message = f"签到成功，领取 {int(points or result.today_points)} 积分"
         elif claim_result == CLAIM_ALREADY:
             result.state = "already"
             result.message = "今天已签到，无需再领"
-        elif isinstance(points, (int, float)):
-            # A claim the server accepted but whose result field this build does
-            # not know: report the grant rather than pretend it failed.
-            result.state = "claimed"
-            result.message = f"签到已提交，领取 {int(points)} 积分"
         else:
             result.state = "error"
             result.ok = False
@@ -491,8 +507,22 @@ class MiniMaxCheckin:
 
         result.claimable = False
         result.today_points = int(points or result.today_points)
-        self._remember_claim(int(points or 0))
+        if result.state == "claimed":
+            self._remember_claim(int(points or 0))
         return result
+
+    def _claimed_today(self, region: str, token: str) -> bool | None:
+        """复核今天的签到状态：已签到 True、仍可领 False、无法确认 None。"""
+        try:
+            panel = self._panel_of(self._signin(region, MINIMAX_SIGNIN_STATUS, "GET", token))
+        except CheckinError:
+            return None
+        if panel is None:
+            return None
+        today = next((day for day in panel["days"] if day["isToday"]), None)
+        if today is None:
+            return None
+        return today["status"] == DAY_CLAIMED
 
     def _remember_claim(self, points: int) -> None:
         """Record the claim in the plugin's own state file, additively.
@@ -695,5 +725,3 @@ class MiniMaxCheckin:
             "ledgerRemain": totals["remain"],
             **_expiry_summary(lots),
         }
-
-

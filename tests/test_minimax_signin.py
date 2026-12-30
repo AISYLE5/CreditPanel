@@ -1,17 +1,21 @@
 """MiniMax 签到的官方客户端签名请求构造（不触网）。
 
 2026-12-18：裸 Bearer + timezone_id 的 ``signin/claim`` 会回 ``claim_result = 1``
-但积分从未入账。签到现在必须发官方 CLI（mcode）形态的请求：``code.minimax.cn`` +
-桌面参数 + ``yy`` / ``x-signature`` + realUserID。这些用例锁定构造结果。
+但积分从未入账。2026-12-30 起官方 CLI（mcode）形态也开始假成功，签到端点改用
+网页形状参数 + 桌面 Chrome UA + ``yy`` / ``x-signature`` + realUserID，并在领取后
+复核 ``signin/status``。这些用例锁定构造结果与防假成功逻辑。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 import unittest
 import urllib.parse
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from creditpanel.api import deps
@@ -45,23 +49,46 @@ class TestSignedSigninRequest(unittest.TestCase):
             now_ms=self.NOW,
             timezone_offset=28800,
             region="cn",
+            timezone_id="Asia/Shanghai",
         )
 
-    def test_post_carries_official_desktop_params(self):
+    def test_post_carries_official_web_params(self):
         url, headers, body = self._build("POST")
         parts = urllib.parse.urlsplit(url)
         self.assertEqual(parts.scheme + "://" + parts.netloc, "https://code.minimax.cn")
         self.assertEqual(parts.path, mm.MINIMAX_SIGNIN_CLAIM)
         query = urllib.parse.parse_qs(parts.query)
-        self.assertEqual(query["desktop_version"], [protocol.MINIMAX_SIGNIN_DESKTOP_VERSION])
+        self.assertEqual(query["desktop_version"], [protocol.MINIMAX_CHECKIN_DESKTOP_VERSION])
         self.assertEqual(query["user_id"], ["515015771051610121"])
-        self.assertEqual(query["client"], ["mcode"])
-        self.assertEqual(query["browser_name"], ["mcode"])
+        self.assertEqual(query["client"], ["web"])
+        self.assertEqual(query["browser_name"], ["Chrome"])
+        self.assertEqual(query["os_name"], ["macOS"])
+        self.assertEqual(query["browser_platform"], ["MacIntel"])
+        self.assertEqual(query["timezone_id"], ["Asia/Shanghai"])
+        self.assertRegex(query["uuid"][0], r"^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+        self.assertRegex(query["device_id"][0], r"^[1-9]\d{7}$")
         self.assertEqual(query["unix"], [str(self.NOW)])
         self.assertEqual(query["timezone_offset"], ["28800"])
         self.assertEqual(query["version_code"], ["22201"])
         self.assertEqual(body, {})
         self.assertEqual(headers["authorization"], "Bearer mmoat_token")
+        self.assertEqual(headers["user-agent"], protocol.MINIMAX_WEB_USER_AGENT)
+
+    def test_checkin_device_is_stable_for_status_and_claim_and_isolated_per_account(self):
+        url_get, _, _ = self._build("GET", mm.MINIMAX_SIGNIN_STATUS)
+        url_post, _, _ = self._build("POST", mm.MINIMAX_SIGNIN_CLAIM)
+        q_get = urllib.parse.parse_qs(urllib.parse.urlsplit(url_get).query)
+        q_post = urllib.parse.parse_qs(urllib.parse.urlsplit(url_post).query)
+        self.assertEqual(q_get["uuid"], q_post["uuid"])
+        self.assertEqual(q_get["device_id"], q_post["device_id"])
+
+        other = protocol.signed_signin_request(
+            "https://code.minimax.cn", mm.MINIMAX_SIGNIN_CLAIM, "POST", "mmoat_token",
+            user_id="999", now_ms=self.NOW, timezone_offset=28800, region="cn",
+        )
+        q_other = urllib.parse.parse_qs(urllib.parse.urlsplit(other[0]).query)
+        self.assertNotEqual(q_get["uuid"], q_other["uuid"])
+        self.assertNotEqual(q_get["device_id"], q_other["device_id"])
 
     def test_post_signature_matches_official_formula(self):
         url, headers, _ = self._build("POST")
@@ -93,6 +120,8 @@ class TestSignedSigninRequest(unittest.TestCase):
         self.assertEqual(query["region"], ["cn"])
         self.assertIn("x-signature", headers)
         self.assertIn("yy", headers)
+        self.assertEqual(headers["user-agent"], "MiniMaxCode")
+        self.assertNotIn("uuid", query)
 
     def test_international_uses_english_and_io_host(self):
         self.assertEqual(mm.MINIMAX_SIGNIN_HOSTS["io"], "https://code.minimax.io")
@@ -161,6 +190,10 @@ class TestMinimaxClaimUsesSignedRequests(unittest.TestCase):
                     {"points": 400, "status": 3, "is_today": True, "day_no": 1},
                 ]},
             }},
+            # claim 后复核 status
+            {"base_resp": {"status_code": 0}, "data": {"scene": 2, "days": [
+                {"points": 400, "status": 3, "is_today": True, "day_no": 1},
+            ]}},
         ])
 
         def fake(url, *, method="GET", headers=None, json_body=None, **kwargs):
@@ -181,7 +214,7 @@ class TestMinimaxClaimUsesSignedRequests(unittest.TestCase):
         status = [c for c in self.calls if c["url"].split("?")[0].endswith(mm.MINIMAX_SIGNIN_STATUS)]
         claim = [c for c in self.calls if c["url"].split("?")[0].endswith(mm.MINIMAX_SIGNIN_CLAIM)]
         self.assertEqual(len(identity), 1, "realUserID 只取一次，status 与 claim 复用")
-        self.assertEqual(len(status), 1)
+        self.assertEqual(len(status), 2, "领取后必须再查一次 status 复核到账")
         self.assertEqual(len(claim), 1)
 
         for call in status + claim:
@@ -190,12 +223,54 @@ class TestMinimaxClaimUsesSignedRequests(unittest.TestCase):
             self.assertIn("yy", headers)
             self.assertIn("x-signature", headers)
             self.assertIn("x-timestamp", headers)
+            self.assertEqual(headers["user-agent"], protocol.MINIMAX_WEB_USER_AGENT)
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(call["url"]).query)
             self.assertEqual(query["user_id"], ["515015771051610121"])
-            self.assertEqual(query["client"], ["mcode"])
+            self.assertEqual(query["client"], ["web"])
+            self.assertEqual(query["browser_name"], ["Chrome"])
         self.assertEqual(claim[0]["method"], "POST")
         self.assertEqual(claim[0]["json_body"], {})
         self.assertIsNone(status[0]["json_body"])
+        device_of = lambda c: [
+            urllib.parse.parse_qs(urllib.parse.urlsplit(c["url"]).query)[k]
+            for k in ("uuid", "device_id")
+        ]
+        self.assertEqual(device_of(status[0]), device_of(status[1]))
+        self.assertEqual(device_of(status[0]), device_of(claim[0]))
+
+    def test_false_success_is_rejected_and_not_remembered(self):
+        """claim_result=1 但 status 仍可领，必须判失败，不能污染插件状态文件。"""
+        with TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "state.json"
+            state_path.write_text(json.dumps({"autoCheckin": False}), encoding="utf-8")
+            self.client.state_path = state_path
+
+            def fake(url, *, method="GET", **kwargs):
+                if "/v1/api/user/info" in url:
+                    return 200, {"data": {"userInfo": {"realUserID": "515015771051610121"}}}
+                if url.split("?")[0].endswith(mm.MINIMAX_SIGNIN_CLAIM):
+                    return 200, {"base_resp": {"status_code": 0}, "data": {
+                        "claim_result": 1, "points": 400,
+                        "panel": {"scene": 2, "days": [
+                            {"points": 400, "status": 3, "is_today": True},
+                        ]},
+                    }}
+                return 200, {"base_resp": {"status_code": 0}, "data": {
+                    "scene": 4, "days": [{"points": 400, "status": 2, "is_today": True}],
+                }}
+
+            with patch.object(self.client, "_token", return_value=self.doc), \
+                 patch.object(mm, "_http", side_effect=fake):
+                result = self.client.run(claim=True)
+
+            self.assertEqual(result.state, "error")
+            self.assertFalse(result.ok)
+            self.assertTrue(result.claimable)
+            self.assertIn("未到账", result.message)
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8")),
+                {"autoCheckin": False},
+            )
 
     def test_rejected_identity_refuses_to_claim(self):
         """拿不到 realUserID 就不发领取——绝不退回裸 Bearer 的假成功。"""

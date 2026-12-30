@@ -18,12 +18,15 @@
 （账号身份）：
 
 * 签到走 ``https://code.minimax.cn``（国际 ``https://code.minimax.io``），不是余额的
-  ``agent.*``；
-* query 带桌面客户端参数（``desktop_version``、``unix``、``timezone_offset``、
-  ``browser_name=mcode``、``client=mcode`` …），其中 ``user_id`` 是账号的
-  **realUserID**（来自 ``/v1/api/user/info`` 的 ``data.userInfo.realUserID``），
-  不是登录名也不是 ``userID``；
-* 头里带 ``yy`` / ``x-timestamp`` / ``x-signature`` 三个客户端归属签名。
+   ``agent.*``；
+* 账号身份仍走官方 matrix 形态（``client=desktop``、``MiniMaxCode`` UA）；
+* **2026-12-30 起签到两个端点改走网页形状**：``client=web``、``browser_name=Chrome``、
+  桌面 Chrome UA、按站点+账号稳定派生的 ``uuid`` / ``device_id`` 以及浏览器指纹参数。
+  原先的 ``client=mcode`` / ``MiniMaxCode`` UA 会继续收到 ``claim_result = 1`` 和
+  ``panel.status = 3`` 的假成功，但 ``signin/status`` 依旧可领、余额不变；
+* ``user_id`` 是账号的 **realUserID**（来自 ``/v1/api/user/info`` 的
+  ``data.userInfo.realUserID``），不是登录名也不是 ``userID``；
+* 头里带 ``yy`` / ``x-timestamp`` / ``x-signature`` 三个客户端归属签名，算法未变。
 
 签名算法（MD5）：
 
@@ -51,12 +54,33 @@ MINIMAX_SIGNIN_VERSION_CODE = "22201"
 MINIMAX_SIGNIN_DESKTOP_VERSION = "0.8.9"
 MINIMAX_SIGNIN_CLIENT = "mcode"
 MINIMAX_SIGNIN_USER_AGENT = "MiniMaxCode"
+# 2026-12-30 实测：签到端点必须带网页形状参数与桌面 Chrome UA 才真正入账。
+MINIMAX_WEB_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+)
+MINIMAX_CHECKIN_DESKTOP_VERSION = "0.6.12"
+MINIMAX_CHECKIN_QUERY = {
+    "desktop_version": MINIMAX_CHECKIN_DESKTOP_VERSION,
+    "client": "web",
+    "os_name": "macOS",
+    "browser_name": "Chrome",
+    "device_memory": "16",
+    "cpu_core_num": "4",
+    "browser_language": "zh-CN",
+    "browser_platform": "MacIntel",
+    "screen_width": "1680",
+    "screen_height": "1050",
+}
 # 官方 x-signature 计算式里的固定盐（与官方 ``@minimax-ai/code`` 0.8.9 一致）。
 MINIMAX_SIGNIN_SIGNATURE_SALT = "I*7Cf%WZ#S&%1RlZJ&C2"
 MINIMAX_SIGNIN_YY_SUFFIX = "ooui"
 
 # 账号身份接口（官方 ``aOt.matrix`` 的 realUserID 来源）。
 MINIMAX_USER_INFO_PATH = "/v1/api/user/info"
+# 只有签到状态与领取用网页形状；身份接口仍用 matrix 形状。
+MINIMAX_SIGNIN_STATUS_PATH = "/minimax-cloud/api/v1/signin/status"
+MINIMAX_SIGNIN_CLAIM_PATH = "/minimax-cloud/api/v1/signin/claim"
 
 
 def _md5(text: str) -> str:
@@ -81,6 +105,26 @@ def _language(region: str) -> str:
     return "zh" if region == "cn" else "en"
 
 
+def _checkin_device(user_id: str, token: str, product_id: str) -> tuple[str, str]:
+    """按站点与账号稳定派生 ``uuid`` / ``device_id``。
+
+    status 与 claim 必须带同一套设备标识，否则网关会把领取判给另一台设备；
+    不同账号之间又不能共用同一套标识。realUserID 缺失时退回按令牌隔离。
+    """
+    identity = f"user:{user_id}" if user_id and user_id != "0" else f"token:{token}"
+    digest = bytearray(
+        hashlib.sha256(f"minimax-checkin:{product_id}:{identity}".encode("utf-8")).digest()
+    )
+    digest[6] = (digest[6] & 0x0F) | 0x80
+    digest[8] = (digest[8] & 0x3F) | 0x80
+    hex16 = bytes(digest[:16]).hex()
+    uuid = "-".join(
+        (hex16[0:8], hex16[8:12], hex16[12:16], hex16[16:20], hex16[20:32])
+    )
+    device_id = str(10_000_000 + int.from_bytes(digest[16:20], "big") % 90_000_000)
+    return uuid, device_id
+
+
 def timezone_offset_seconds(now_ms: int | None = None) -> int:
     """本机时区相对 UTC 的秒数（东八区 = 28800），对应 JS 的 ``-getTimezoneOffset()*60``。"""
     if now_ms is None:
@@ -97,7 +141,6 @@ def _signed_headers(path_with_search: str, token: str, raw_body: str, now_ms: in
     return {
         "accept": "application/json",
         "content-type": "application/json",
-        "user-agent": MINIMAX_SIGNIN_USER_AGENT,
         "authorization": f"Bearer {token}",
         "yy": _md5(
             f"{_encode_uri_component(path_with_search)}_{yy_body}{_md5(str(now_ms))}{MINIMAX_SIGNIN_YY_SUFFIX}"
@@ -117,36 +160,45 @@ def signed_signin_request(
     now_ms: int,
     timezone_offset: int,
     region: str = "cn",
+    product_id: str = "cn",
+    timezone_id: str | None = None,
 ) -> tuple[str, dict[str, str], dict[str, Any] | None]:
     """构造一次官方形态的签到请求。
 
     返回 ``(url, headers, json_body)``：POST 的 ``json_body`` 是 ``{}``（序列化恰为
     ``"{}"``），GET 是 ``None``。``now_ms`` 必须同时用于 URL 与两个签名头。
+    签到状态与领取用网页形状 + 桌面 Chrome UA；身份请求不走这里。
     """
     lang = _language(region)
-    query = urllib.parse.urlencode(
-        [
-            ("device_platform", "web"),
-            ("biz_id", "3"),
-            ("app_id", "3001"),
-            ("version_code", MINIMAX_SIGNIN_VERSION_CODE),
-            ("is_desktop", "1"),
-            ("desktop_version", MINIMAX_SIGNIN_DESKTOP_VERSION),
-            ("unix", str(now_ms)),
-            ("timezone_offset", str(int(timezone_offset))),
-            ("sys_language", lang),
-            ("lang", lang),
-            ("device_id", "0"),
-            ("os_name", _os_name()),
-            ("browser_name", MINIMAX_SIGNIN_CLIENT),
-            ("user_id", user_id),
-            ("client", MINIMAX_SIGNIN_CLIENT),
-        ]
-    )
+    query = {
+        "device_platform": "web",
+        "biz_id": "3",
+        "app_id": "3001",
+        "version_code": MINIMAX_SIGNIN_VERSION_CODE,
+        "is_desktop": "1",
+        "desktop_version": MINIMAX_SIGNIN_DESKTOP_VERSION,
+        "unix": str(now_ms),
+        "timezone_offset": str(int(timezone_offset)),
+        "sys_language": lang,
+        "lang": lang,
+        "device_id": "0",
+        "os_name": _os_name(),
+        "browser_name": MINIMAX_SIGNIN_CLIENT,
+        "user_id": user_id,
+        "client": MINIMAX_SIGNIN_CLIENT,
+    }
+    checkin = path in (MINIMAX_SIGNIN_STATUS_PATH, MINIMAX_SIGNIN_CLAIM_PATH)
+    if checkin:
+        query.update(MINIMAX_CHECKIN_QUERY)
+        query["uuid"], query["device_id"] = _checkin_device(user_id, token, product_id)
+    if timezone_id:
+        query["timezone_id"] = timezone_id
+    search = urllib.parse.urlencode(query)
     posting = method.upper() == "POST"
     raw_body = "{}" if posting else ""
-    headers = _signed_headers(f"{path}?{query}", token, raw_body, now_ms)
-    return f"{origin}{path}?{query}", headers, ({} if posting else None)
+    headers = _signed_headers(f"{path}?{search}", token, raw_body, now_ms)
+    headers["user-agent"] = MINIMAX_WEB_USER_AGENT if checkin else MINIMAX_SIGNIN_USER_AGENT
+    return f"{origin}{path}?{search}", headers, ({} if posting else None)
 
 
 def identity_request(
@@ -181,6 +233,7 @@ def identity_request(
         ]
     )
     headers = _signed_headers(f"{MINIMAX_USER_INFO_PATH}?{query}", token, "", now_ms)
+    headers["user-agent"] = MINIMAX_SIGNIN_USER_AGENT
     return f"{origin}{MINIMAX_USER_INFO_PATH}?{query}", headers
 
 

@@ -347,12 +347,11 @@ def main() -> None:
     if running_dashboard(port):
         print(f"面板已在运行，复用现有实例 -> {url}")
         # One concurrent pass over all three providers, then a single refresh.
-        # Refresh only when a claim was submitted: otherwise the live instance
-        # already holds the correct state and the extra upstream round trip
-        # buys nothing.
-        claimed = auto_claim_everything()
-        if claimed:
-            refresh_running(port)
+        # Refresh unconditionally: a claim can change state from "claimable" to
+        # "already" (or fail after being accepted upstream), and the live
+        # instance's snapshot cache has no other way to learn that.
+        auto_claim_everything()
+        refresh_running(port)
         if not args.no_open:
             webbrowser.open(url)
         return
